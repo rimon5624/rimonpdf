@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.1.0"
+val appVersionName = "1.1.1"
 
 android {
     namespace = "com.rimon.pdf"
@@ -14,7 +14,7 @@ android {
         applicationId = "com.rimon.pdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
+        versionCode = 3
         versionName = appVersionName
     }
 
@@ -23,9 +23,21 @@ android {
         noCompress += "traineddata"
     }
 
+    // Fixed signing key from GitHub Secrets, so every update installs over the previous version.
+    val ksFile = System.getenv("KEYSTORE_FILE")
+    signingConfigs {
+        if (ksFile != null) create("fixed") {
+            storeFile = file(ksFile)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            if (ksFile != null) signingConfig = signingConfigs.getByName("fixed")
         }
     }
 
