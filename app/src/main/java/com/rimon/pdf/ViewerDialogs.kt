@@ -143,6 +143,7 @@ fun TextInputDialog(act: ViewerActivity, d: Dlg.TextInput, close: () -> Unit) {
         text = {
             Column {
                 OutlinedTextField(text, { text = it }, minLines = 3, modifier = Modifier.fillMaxWidth(),
+                    colors = paperFieldColors(),
                     textStyle = LocalTextStyle.current.copy(color = Color(color), fontSize = (size).sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal))
                 val chips = remember { Autofill.chips() + SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date()) }
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -395,7 +396,7 @@ fun PanelSheet(act: ViewerActivity, close: () -> Unit) {
                     if (s.bookmarks.isEmpty()) EmptyNote(R.string.no_bookmarks) else LazyColumn {
                         items(s.bookmarks.sorted()) { p ->
                             ListItem(
-                                leadingContent = { Icon(Icons.Filled.Bookmark, null, tint = Rimon) },
+                                leadingContent = { Icon(Icons.Filled.Bookmark, null, tint = MaterialTheme.colorScheme.primary) },
                                 headlineContent = { Text(stringResource(R.string.page_n, p + 1)) },
                                 trailingContent = { IconButton(onClick = { s.toggleBookmark(p) }) { Icon(Icons.Filled.Close, null) } },
                                 modifier = Modifier.clickable { go(p) }
@@ -857,7 +858,7 @@ fun HelpDialog(close: () -> Unit) {
         Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.86f)) {
             Column(Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.QuestionMark, null, tint = Rimon)
+                    Icon(Icons.Filled.QuestionMark, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(10.dp))
                     Text(stringResource(R.string.help), fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     IconButton(onClick = close) { Icon(Icons.Filled.Close, stringResource(R.string.close)) }
@@ -892,3 +893,26 @@ fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
         Switch(checked, onChange)
     }
 }
+
+
+/**
+ * Text field that previews text exactly as it will appear on the page: white "paper" background
+ * in both light and dark mode, so any ink colour the user picks stays visible.
+ */
+@Composable
+fun paperFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedContainerColor = Color.White,
+    unfocusedContainerColor = Color.White,
+    focusedTextColor = Color(0xFF212121),
+    unfocusedTextColor = Color(0xFF212121),
+    cursorColor = Rimon,
+    focusedBorderColor = MaterialTheme.colorScheme.primary,
+    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+    focusedPlaceholderColor = Color(0xFF8A8A8A),
+    unfocusedPlaceholderColor = Color(0xFF8A8A8A),
+    selectionColors = androidx.compose.foundation.text.selection.TextSelectionColors(handleColor = Rimon, backgroundColor = Rimon.copy(alpha = 0.3f))
+)
+
+/** Green that stays readable on both light and dark surfaces. */
+@Composable
+fun okGreen() = if (com.rimon.pdf.ui.isAppDark()) Color(0xFF81C784) else Color(0xFF2E7D32)

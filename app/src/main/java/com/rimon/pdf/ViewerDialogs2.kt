@@ -66,6 +66,7 @@ fun EditTextDialog(act: ViewerActivity, d: Dlg.EditText, close: () -> Unit) {
             Column {
                 if (original.isNotEmpty()) Text(stringResource(R.string.original_text, original), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(text, { text = it }, minLines = 2, modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    colors = paperFieldColors(),
                     textStyle = LocalTextStyle.current.copy(fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, color = Color(color)))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.font_size), fontSize = 12.sp)
@@ -197,7 +198,7 @@ fun AiSheet(act: ViewerActivity, selection: String?, close: () -> Unit) {
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxHeight(0.92f).padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.AutoAwesome, null, tint = Rimon)
+                Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.ai_assistant), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
@@ -359,7 +360,7 @@ fun CompareSheet(act: ViewerActivity, close: () -> Unit) {
     ModalBottomSheet(onDismissRequest = { close() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)) {
         Column(Modifier.fillMaxHeight(0.8f).padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Difference, null, tint = Rimon); Spacer(Modifier.width(8.dp))
+                Icon(Icons.Filled.Difference, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.compare), fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (diffs != null) TextButton(onClick = done) { Text(stringResource(R.string.clear_marks)) }
             }
@@ -504,7 +505,7 @@ fun DigitalSignSheet(act: ViewerActivity, close: () -> Unit) {
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxHeight(0.92f).padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Verified, null, tint = Rimon); Spacer(Modifier.width(8.dp))
+                Icon(Icons.Filled.Verified, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.digital_signature), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(8.dp))
@@ -517,7 +518,7 @@ fun DigitalSignSheet(act: ViewerActivity, close: () -> Unit) {
                 else -> sl.forEach { g ->
                     val ok = g.valid == true && g.coversWholeFile
                     ListItem(
-                        leadingContent = { Icon(if (ok) Icons.Filled.Verified else Icons.Filled.GppMaybe, null, tint = if (ok) Color(0xFF2E7D32) else Color(0xFFE65100)) },
+                        leadingContent = { Icon(if (ok) Icons.Filled.Verified else Icons.Filled.GppMaybe, null, tint = if (ok) okGreen() else MaterialTheme.colorScheme.error) },
                         headlineContent = { Text(g.name) },
                         supportingContent = {
                             Text(listOfNotNull(g.date?.let { df.format(it) }, g.reason.ifBlank { null },

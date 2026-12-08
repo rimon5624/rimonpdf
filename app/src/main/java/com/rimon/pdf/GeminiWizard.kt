@@ -96,7 +96,7 @@ fun GeminiCard() {
                 Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.gemini_card_title), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Box(Modifier.size(10.dp).clip(CircleShape).background(if (connected) Color(0xFF43A047) else MaterialTheme.colorScheme.outline))
+                Box(Modifier.size(10.dp).clip(CircleShape).background(if (connected) okGreen() else MaterialTheme.colorScheme.outline))
             }
             Text(
                 if (connected) stringResource(R.string.gemini_connected, Prefs.geminiModel) else stringResource(R.string.gemini_not_connected),
@@ -246,7 +246,7 @@ fun GeminiWizard(onClose: (Boolean) -> Unit) {
                         }
                         else -> {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.CheckCircle, null, tint = Color(0xFF43A047))
+                                Icon(Icons.Filled.CheckCircle, null, tint = okGreen())
                                 Spacer(Modifier.width(8.dp))
                                 Text(stringResource(R.string.wz4_title), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                             }

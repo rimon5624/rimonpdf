@@ -988,7 +988,7 @@ fun TabStrip(act: ViewerActivity) {
                 modifier = Modifier.padding(end = 6.dp).clickable(enabled = !me) { OpenDocs.switchTo(act, d.taskId) }
             ) {
                 Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.PictureAsPdf, null, Modifier.size(15.dp), tint = Rimon)
+                    Icon(Icons.Filled.PictureAsPdf, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(4.dp))
                     Text(d.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp),
                         fontWeight = if (me) FontWeight.Bold else FontWeight.Normal)
@@ -1054,7 +1054,7 @@ fun ToolBanners(act: ViewerActivity) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (s.annots.any { it is Annot.Redact }) {
                 Banner(Icons.Filled.FormatColorFill, stringResource(R.string.redact_pending, s.annots.count { it is Annot.Redact })) {
-                    Button(onClick = { act.applyRedactions() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF212121))) { Text(stringResource(R.string.apply_redaction)) }
+                    Button(onClick = { act.applyRedactions() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.inverseSurface, contentColor = MaterialTheme.colorScheme.inverseOnSurface)) { Text(stringResource(R.string.apply_redaction)) }
                 }
             }
             if (ui.polyPoints > 0) {

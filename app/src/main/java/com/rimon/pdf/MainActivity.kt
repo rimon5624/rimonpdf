@@ -566,7 +566,7 @@ fun LibrarySearchDialog(act: MainActivity, close: () -> Unit) {
                                 headlineContent = { Text(h.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 supportingContent = { Text("…" + h.snippet + "…", maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp) },
                                 trailingContent = { Text(stringResource(R.string.page_n, h.page + 1), fontSize = 12.sp) },
-                                leadingContent = { Icon(Icons.Filled.PictureAsPdf, null, tint = Rimon) },
+                                leadingContent = { Icon(Icons.Filled.PictureAsPdf, null, tint = MaterialTheme.colorScheme.primary) },
                                 modifier = Modifier.clickable { act.openHit(h, q.trim()) }
                             )
                         }
