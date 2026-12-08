@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.1.4"
+val appVersionName = "1.2.0"
 
 android {
     namespace = "com.rimon.pdf"
@@ -14,7 +14,7 @@ android {
         applicationId = "com.rimon.pdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
+        versionCode = 7
         versionName = appVersionName
     }
 
@@ -75,6 +75,8 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     // Free on-device document scanner (Google Play services)
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+    // Free barcode / QR reading (Google Play services)
+    implementation("com.google.android.gms:play-services-mlkit-barcode-scanning:18.3.1")
     // Free offline OCR (Tesseract, Apache 2.0) — Hebrew + English
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     // Fingerprint / face / PIN lock

@@ -151,7 +151,7 @@ fun AiSheet(act: ViewerActivity, selection: String?, close: () -> Unit) {
     var scope by remember { mutableStateOf(if (selection != null) 0 else 1) }
     val presets = listOf(
         R.string.ai_p_summarize, R.string.ai_p_explain, R.string.ai_p_translate_he, R.string.ai_p_translate_en,
-        R.string.ai_p_points, R.string.ai_p_questions, R.string.ai_p_rewrite
+        R.string.ai_p_points, R.string.ai_p_questions, R.string.ai_p_rewrite, R.string.ai_handwriting_prompt
     ).map { stringResource(it) }
     var templates by remember { mutableStateOf(Prefs.aiTemplates()) }
     var prompt by remember { mutableStateOf(presets[0]) }

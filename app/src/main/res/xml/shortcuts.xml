@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="scan"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_scan"
+        android:shortcutShortLabel="@string/scan"
+        android:shortcutLongLabel="@string/scan">
+        <intent
+            android:action="com.rimon.pdf.SCAN"
+            android:targetPackage="com.rimon.pdf"
+            android:targetClass="com.rimon.pdf.MainActivity" />
+    </shortcut>
+</shortcuts>

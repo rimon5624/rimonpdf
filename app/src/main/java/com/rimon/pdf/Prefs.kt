@@ -171,6 +171,72 @@ object Prefs {
     fun profile(k: String): String = sp.getString("pf_$k", "")!!
     fun setProfile(k: String, v: String) = sp.edit().putString("pf_$k", v.trim()).apply()
 
+    // ---------------- scanning ----------------
+    fun scanOptions(): com.rimon.pdf.pdf.ScanOptions {
+        val o = try { JSONObject(sp.getString("scan_opts", "{}")) } catch (e: Exception) { JSONObject() }
+        val d = com.rimon.pdf.pdf.ScanOptions()
+        return d.copy(
+            mode = runCatching { com.rimon.pdf.pdf.ScanMode.valueOf(o.optString("mode", d.mode.name)) }.getOrDefault(d.mode),
+            color = runCatching { com.rimon.pdf.pdf.ScanColor.valueOf(o.optString("color", d.color.name)) }.getOrDefault(d.color),
+            targetKb = o.optInt("kb", d.targetKb), ocr = o.optBoolean("ocr", d.ocr), autoRotate = o.optBoolean("rot", d.autoRotate),
+            smartName = o.optBoolean("name", d.smartName), dateStamp = o.optBoolean("stamp", d.dateStamp),
+            splitBlank = o.optBoolean("split", d.splitBlank), protectIds = o.optBoolean("protect", d.protectIds),
+            idWatermark = o.optString("wm", d.idWatermark), rtlBook = o.optBoolean("rtl", d.rtlBook)
+        )
+    }
+    fun setScanOptions(o: com.rimon.pdf.pdf.ScanOptions) = sp.edit().putString("scan_opts", JSONObject().apply {
+        put("mode", o.mode.name); put("color", o.color.name); put("kb", o.targetKb); put("ocr", o.ocr); put("rot", o.autoRotate)
+        put("name", o.smartName); put("stamp", o.dateStamp); put("split", o.splitBlank); put("protect", o.protectIds)
+        put("wm", o.idWatermark); put("rtl", o.rtlBook)
+    }.toString()).apply()
+
+    /** Fixed scans folder (SAF tree URI) or "" = ask every time. */
+    var scansFolder: String
+        get() = sp.getString("scans_folder", "")!!
+        set(v) = sp.edit().putString("scans_folder", v).apply()
+    var scansByCategory: Boolean
+        get() = sp.getBoolean("scans_bycat", true)
+        set(v) = sp.edit().putBoolean("scans_bycat", v).apply()
+    var driveBackup: Boolean
+        get() = sp.getBoolean("drive_backup", false)
+        set(v) = sp.edit().putBoolean("drive_backup", v).apply()
+    /** e-mail-to-fax gateway domain of the user's (PAID) fax provider, e.g. "fax.provider.com". */
+    var faxDomain: String
+        get() = sp.getString("fax_domain", "")!!
+        set(v) = sp.edit().putString("fax_domain", v.trim().removePrefix("@")).apply()
+    var aiClassify: Boolean
+        get() = sp.getBoolean("ai_classify", false)
+        set(v) = sp.edit().putBoolean("ai_classify", v).apply()
+
+    data class ScanRecord(val uri: String, val name: String, val time: Long, val category: String, val pages: Int, val size: Long, val thumb: String?)
+
+    fun scans(): List<ScanRecord> {
+        val a = try { JSONArray(sp.getString("scans", "[]")) } catch (e: Exception) { JSONArray() }
+        return (0 until a.length()).map { i -> val o = a.getJSONObject(i)
+            ScanRecord(o.getString("uri"), o.optString("name"), o.optLong("time"), o.optString("cat", "Documents"), o.optInt("pages"), o.optLong("size"), o.optString("thumb").ifEmpty { null })
+        }.sortedByDescending { it.time }
+    }
+    fun addScan(r: ScanRecord) {
+        val list = scans().filter { it.uri != r.uri } + r
+        val a = JSONArray()
+        list.sortedByDescending { it.time }.take(500).forEach { x -> a.put(JSONObject().apply {
+            put("uri", x.uri); put("name", x.name); put("time", x.time); put("cat", x.category); put("pages", x.pages); put("size", x.size); put("thumb", x.thumb ?: "")
+        }) }
+        sp.edit().putString("scans", a.toString()).apply()
+    }
+    fun removeScan(uri: String) {
+        val a = JSONArray()
+        scans().filter { it.uri != uri }.forEach { x -> a.put(JSONObject().apply {
+            put("uri", x.uri); put("name", x.name); put("time", x.time); put("cat", x.category); put("pages", x.pages); put("size", x.size); put("thumb", x.thumb ?: "")
+        }) }
+        sp.edit().putString("scans", a.toString()).apply()
+    }
+    fun scanText(uri: String): String = File(filesDir, "scanidx/${uri.hashCode()}.txt").let { if (it.exists()) it.readText() else "" }
+    fun setScanText(uri: String, text: String) { File(filesDir, "scanidx").mkdirs(); File(filesDir, "scanidx/${uri.hashCode()}.txt").writeText(text) }
+
+    /** Expenses table (receipts) kept on this device; exported as CSV. */
+    val expensesFile: File get() = File(filesDir, "expenses.csv")
+
     // ---------------- signatures ----------------
     val signatureDir: File get() = File(filesDir, "signatures").apply { mkdirs() }
     fun signatures(): List<File> = signatureDir.listFiles()?.filter { it.extension == "png" }?.sortedByDescending { it.lastModified() } ?: emptyList()

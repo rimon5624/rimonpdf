@@ -137,6 +137,7 @@ class ViewerActivity : AppCompatActivity() {
         const val EXTRA_PATH = "path"
         const val EXTRA_SEARCH = "search"
         const val EXTRA_PAGE = "page"
+        const val EXTRA_CATEGORY = "category"
     }
 
     lateinit var session: DocSession
@@ -224,6 +225,7 @@ class ViewerActivity : AppCompatActivity() {
         session.open(uri)
         session.recordRecentLater()
         OpenDocs.register(this, uri.toString(), session.title)
+        if (intent.getStringExtra(EXTRA_CATEGORY) == "SIGN") { ui.category = Category.SIGN; ui.barsVisible = true }
         val q = intent.getStringExtra(EXTRA_SEARCH)
         val pg = intent.getIntExtra(EXTRA_PAGE, -1)
         if (pg >= 0) ui.page = pg
@@ -555,6 +557,28 @@ class ViewerActivity : AppCompatActivity() {
         }
     }
     fun exportImages(pages: List<Int>, png: Boolean, dpi: Int) { pendingImages = Triple(pages, png, dpi); treeLauncher.launch(null) }
+
+    // ---- scan pages into this document ----
+    private val scanInsertLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        if (res.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
+        val pdf = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(res.data)?.pdf?.uri ?: return@registerForActivityResult
+        val tmp = File(cacheDir, "scanins_${System.currentTimeMillis()}.pdf")
+        try {
+            contentResolver.openInputStream(pdf)!!.use { i -> FileOutputStream(tmp).use { i.copyTo(it) } }
+            val after = ui.page
+            session.fileOp(getString(R.string.working), true, { s, d -> ScanPipeline.insertAfter(s, tmp, after, d) }) { toast(R.string.pages_inserted) }
+        } catch (e: Exception) { toast(R.string.error_generic) }
+    }
+
+    fun scanIntoDocument() {
+        val o = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+            .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_FULL).build()
+        com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(o).getStartScanIntent(this)
+            .addOnSuccessListener { scanInsertLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(it).build()) }
+            .addOnFailureListener { toast(R.string.scanner_unavailable) }
+    }
 
     // ---- OCR ----
     fun runOcr(pages: List<Int>, skipText: Boolean) {
@@ -949,6 +973,7 @@ fun TopBar(act: ViewerActivity) {
                     HorizontalDivider()
                     item(Icons.Filled.AutoAwesome, R.string.ai_assistant) { ui.dlg = Dlg.Ai(null) }
                     item(Icons.Filled.DocumentScanner, R.string.ocr) { ui.dlg = Dlg.Ocr }
+                    item(Icons.Filled.AddAPhoto, R.string.scan_insert) { act.scanIntoDocument() }
                     item(Icons.Filled.Verified, R.string.digital_signature) { ui.dlg = Dlg.DigitalSign }
                     item(Icons.Filled.Difference, R.string.compare) { ui.dlg = Dlg.Compare }
                     item(Icons.Filled.BrandingWatermark, R.string.marks) { ui.dlg = Dlg.Marks }

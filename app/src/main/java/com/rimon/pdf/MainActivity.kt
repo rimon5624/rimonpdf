@@ -66,6 +66,31 @@ class MainActivity : AppCompatActivity() {
     var locked by mutableStateOf(Prefs.appLock && !Lock.unlocked)
     var unlockFile by mutableStateOf<File?>(null)      // waiting for a password
     var progress by mutableStateOf<Pair<Int, Int>?>(null)
+    var folderVersion by mutableStateOf(0)
+    val scan by lazy { ScanController(this) }
+
+    companion object { const val ACTION_SCAN = "com.rimon.pdf.SCAN" }
+
+    val scanSaveLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri -> scan.onAskSaved(uri) }
+
+    val scansFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {}
+            Prefs.scansFolder = uri.toString(); folderVersion++
+        }
+    }
+
+    val expensesLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) try {
+            contentResolver.openOutputStream(uri, "wt")!!.use { o -> Prefs.expensesFile.inputStream().use { it.copyTo(o) } }
+            toast(R.string.saved)
+        } catch (e: Exception) { toast(R.string.save_failed) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == ACTION_SCAN) scan.showOptions = true
+    }
     private var pendingOutput: File? = null
 
     val openLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { openUri(it, persist = true) } }
@@ -96,15 +121,7 @@ class MainActivity : AppCompatActivity() {
         produce(getString(R.string.creating_pdf), "Images") { out -> PdfOps.imagesToPdf(this, uris, out) }
     }
 
-    val scanLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            val r = GmsDocumentScanningResult.fromActivityResultIntent(res.data)
-            val pdfUri = r?.pdf?.uri
-            if (pdfUri != null) produce(getString(R.string.saving), "Scan") { out ->
-                contentResolver.openInputStream(pdfUri)!!.use { i -> FileOutputStream(out).use { i.copyTo(it) } }
-            }
-        }
-    }
+    val scanLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res -> scan.onScanResult(res) }
 
     val unlockLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -146,6 +163,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (locked) askUnlock()
+        if (intent?.action == ACTION_SCAN) scan.showOptions = true
     }
 
     fun askUnlock() {
@@ -217,7 +235,7 @@ class MainActivity : AppCompatActivity() {
 
     fun toast(id: Int) = Toast.makeText(this, id, Toast.LENGTH_SHORT).show()
 
-    fun openUri(uri: Uri, persist: Boolean) {
+    fun openUri(uri: Uri, persist: Boolean, category: String? = null) {
         if (persist) {
             try {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -227,6 +245,7 @@ class MainActivity : AppCompatActivity() {
         }
         startActivity(Intent(this, ViewerActivity::class.java).apply {
             data = uri; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            category?.let { putExtra(ViewerActivity.EXTRA_CATEGORY, it) }
         })
     }
 
@@ -255,16 +274,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun startScan() {
-        val opts = GmsDocumentScannerOptions.Builder()
-            .setGalleryImportAllowed(true)
-            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-            .build()
-        GmsDocumentScanning.getClient(opts).getStartScanIntent(this)
-            .addOnSuccessListener { sender -> scanLauncher.launch(IntentSenderRequest.Builder(sender).build()) }
-            .addOnFailureListener { toast(R.string.scanner_unavailable) }
-    }
+    fun startScan() { scan.showOptions = true }
 }
 
 // ----------------------------------------------------------------------
@@ -357,28 +367,37 @@ fun HomeScreen(act: MainActivity) {
                 TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
                     Tab(tab == 0, { tab = 0 }, text = { Text(stringResource(R.string.recent)) }, icon = { Icon(Icons.Filled.History, null) })
                     Tab(tab == 1, { tab = 1 }, text = { Text(stringResource(R.string.favorites)) }, icon = { Icon(Icons.Filled.Star, null) })
+                    Tab(tab == 2, { tab = 2 }, text = { Text(stringResource(R.string.scans_tab)) }, icon = { Icon(Icons.Filled.DocumentScanner, null) })
                 }
             }
-            if (list.isEmpty()) item {
+            if (tab == 2) item { ScansTab(act) }
+            else if (list.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Filled.Description, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.outline)
                     Spacer(Modifier.height(12.dp))
                     Text(stringResource(if (tab == 0) R.string.no_recent else R.string.no_favorites), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(list, key = { it.uri }) { r -> RecentRow(act, r) }
+            if (tab != 2) items(list, key = { it.uri }) { r -> RecentRow(act, r) }
         }
         act.busy?.let { label ->
             Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
                 Surface(shape = RoundedCornerShape(20.dp)) {
                     Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(28.dp)); Spacer(Modifier.width(16.dp)); Text(label)
+                        CircularProgressIndicator(Modifier.size(28.dp)); Spacer(Modifier.width(16.dp))
+                        Column {
+                            Text(label)
+                            act.progress?.let { (d, t) -> if (t > 1) Text("${d + 1} / $t", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr)) }
+                        }
                     }
                 }
             }
         }
     }
     if (settings) HomeSettings(act) { settings = false }
+    if (act.scan.showOptions) ScanOptionsSheet(act.scan)
+    if (act.scan.showResults) ScanResultSheet(act, act.scan)
     if (search) LibrarySearchDialog(act) { search = false }
     act.unlockFile?.let { f ->
         var pw by remember { mutableStateOf("") }
@@ -503,6 +522,8 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
                 if (profile) ProfileDialog { profile = false }
                 Spacer(Modifier.height(10.dp))
                 GeminiCard()
+                Spacer(Modifier.height(10.dp))
+                ScanSettings(act)
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = { Prefs.clearRecents(); act.recents = Prefs.recents() }) {
                     Icon(Icons.Filled.DeleteSweep, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.clear_recents))
