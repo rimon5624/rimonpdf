@@ -55,7 +55,8 @@ object Gemini {
             connectTimeout = 20_000; readTimeout = 30_000
             setRequestProperty("x-goog-api-key", key.trim())
         }
-        if (conn.responseCode !in 200..299) throw IllegalStateException("Gemini ${conn.responseCode}")
+        val code = conn.responseCode
+        if (code !in 200..299) throw GeminiHttpException(code, conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "")
         val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         val arr = json.optJSONArray("models") ?: return emptyList()
         val out = ArrayList<String>()
@@ -68,6 +69,8 @@ object Gemini {
         return out.sorted()
     }
 }
+
+class GeminiHttpException(val code: Int, body: String) : IllegalStateException("Gemini $code: " + body.take(200))
 
 /** Hands text / files to any AI app installed on the phone (no API key needed). */
 object AiShare {

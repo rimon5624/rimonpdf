@@ -502,11 +502,7 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
                 OutlinedButton(onClick = { profile = true }) { Icon(Icons.Filled.Badge, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.my_details)) }
                 if (profile) ProfileDialog { profile = false }
                 Spacer(Modifier.height(10.dp))
-                Text(stringResource(R.string.ai_tab_gemini), fontWeight = FontWeight.SemiBold)
-                Text(stringResource(R.string.gemini_paid_note), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                var key by remember { mutableStateOf(Prefs.geminiKey) }
-                OutlinedTextField(key, { key = it; Prefs.geminiKey = it }, singleLine = true, label = { Text(stringResource(R.string.gemini_key)) },
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                GeminiCard()
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = { Prefs.clearRecents(); act.recents = Prefs.recents() }) {
                     Icon(Icons.Filled.DeleteSweep, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.clear_recents))

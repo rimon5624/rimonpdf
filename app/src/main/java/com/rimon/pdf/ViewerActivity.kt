@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -123,6 +124,9 @@ class ViewerUi {
     var cropOn by mutableStateOf(false)
     var opened by mutableStateOf(false)
     var bottomBarPx by mutableStateOf(0)
+    /** Pixels of the window that are NOT covered by our root (already inset by the system). */
+    var rootTopPx by mutableStateOf(0)
+    var rootGapPx by mutableStateOf(0)
     var stylusActive by mutableStateOf(false)
     var quickPaletteOpen by mutableStateOf(false)
 }
@@ -808,7 +812,13 @@ fun ViewerScreen(act: ViewerActivity) {
 
     val dark = isAppDark()
     LaunchedEffect(dark) { view.darkBackground = dark }
-    Box(Modifier.fillMaxSize().background(if (dark) Color(0xFF121011) else Color(0xFFE4E1E2))) {
+    val rootView = androidx.compose.ui.platform.LocalView.current
+    Box(Modifier.fillMaxSize().background(if (dark) Color(0xFF121011) else Color(0xFFE4E1E2))
+        .onGloballyPositioned { c ->
+            val y = c.positionInWindow().y.toInt()
+            ui.rootTopPx = y.coerceAtLeast(0)
+            ui.rootGapPx = (rootView.rootView.height - (y + c.size.height)).coerceAtLeast(0)
+        }) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
 
         // ---------------- top bar ----------------
@@ -825,8 +835,7 @@ fun ViewerScreen(act: ViewerActivity) {
             Surface(
                 shape = RoundedCornerShape(50), color = Color(0xCC222222),
                 modifier = Modifier.align(Alignment.BottomStart)
-                    .padding(start = 14.dp, bottom = if (ui.barsVisible || ui.tool != Tool.NONE) with(LocalDensity.current) { ui.bottomBarPx.toDp() } + 12.dp else 24.dp)
-                    .navigationBarsPadding()
+                    .padding(start = 14.dp, bottom = if (ui.barsVisible || ui.tool != Tool.NONE) with(LocalDensity.current) { ui.bottomBarPx.toDp() } + 12.dp else bottomInset(ui) + 16.dp)
                     .clickable { ui.dlg = Dlg.GoTo }
             ) {
                 Text("${ui.page + 1} / ${s.pageCount}", color = Color.White, fontSize = 13.sp,
@@ -893,7 +902,7 @@ fun TopBar(act: ViewerActivity) {
     val s = act.session; val ui = act.ui
     var menu by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
-      Column(Modifier.statusBarsPadding()) {
+      Column(Modifier.padding(top = topInset(ui))) {
         Row(
             Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1002,8 +1011,8 @@ fun QuickPenButton(act: ViewerActivity) {
     val ver = ui.styleVersion
     val qc = remember(ver) { act.docView.quickPenStyle.color }
     val qw = remember(ver) { act.docView.quickPenStyle.width }
-    val bottom = with(LocalDensity.current) { (if (ui.barsVisible) ui.bottomBarPx else 0).toDp() } + 16.dp
-    Box(Modifier.fillMaxSize().navigationBarsPadding().padding(end = 14.dp, bottom = bottom), contentAlignment = Alignment.BottomEnd) {
+    val bottom = if (ui.barsVisible) with(LocalDensity.current) { ui.bottomBarPx.toDp() } + 16.dp else bottomInset(ui) + 16.dp
+    Box(Modifier.fillMaxSize().padding(end = 14.dp, bottom = bottom), contentAlignment = Alignment.BottomEnd) {
         Column(horizontalAlignment = Alignment.End) {
             AnimatedVisibility(ui.quickPaletteOpen) {
                 Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1098,7 +1107,7 @@ fun SearchBar(act: ViewerActivity) {
         view.goToPage(h.page, true, PointF(h.rect.centerX(), h.rect.centerY()))
     }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
-        Column(Modifier.statusBarsPadding()) {
+        Column(Modifier.padding(top = topInset(ui))) {
             Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { ui.searchOpen = false; s.clearSearch(); view.currentHit = null }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
@@ -1129,6 +1138,22 @@ fun SearchBar(act: ViewerActivity) {
             }
         }
     }
+}
+
+/** Top inset for our bars: status bar height minus what the system already reserved. */
+@Composable
+fun topInset(ui: ViewerUi): androidx.compose.ui.unit.Dp {
+    val d = LocalDensity.current
+    val raw = WindowInsets.statusBars.getTop(d)
+    return with(d) { (raw - ui.rootTopPx).coerceIn(0, 64.dp.roundToPx()).toDp() }
+}
+
+/** Bottom inset: navigation bar height counted once, capped (3-button bar = 48dp). */
+@Composable
+fun bottomInset(ui: ViewerUi): androidx.compose.ui.unit.Dp {
+    val d = LocalDensity.current
+    val raw = WindowInsets.navigationBars.getBottom(d)
+    return with(d) { (raw - ui.rootGapPx).coerceIn(0, 56.dp.roundToPx()).toDp() }
 }
 
 data class ToolDef(val tool: Tool, val icon: ImageVector, val label: Int)
@@ -1179,7 +1204,7 @@ fun BottomTools(act: ViewerActivity) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 10.dp,
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
         modifier = Modifier.onGloballyPositioned { act.ui.bottomBarPx = it.size.height }) {
-        Column(Modifier.navigationBarsPadding()) {
+        Column(Modifier.padding(bottom = bottomInset(ui))) {
             // style strip
             AnimatedVisibility(visible = ui.styleOpen && ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER && ui.tool != Tool.SIGNATURE && ui.tool != Tool.IMAGE && ui.tool != Tool.REDACT && ui.tool != Tool.EDIT_TEXT) {
                 StyleStrip(act)
@@ -1188,7 +1213,7 @@ fun BottomTools(act: ViewerActivity) {
             val tools = toolsFor(ui.category)
             if (tools.isNotEmpty()) {
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     tools.forEach { td ->
@@ -1214,7 +1239,7 @@ fun BottomTools(act: ViewerActivity) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             }
             // categories
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 CatButton(Icons.Filled.Visibility, stringResource(R.string.c_view), ui.category == Category.VIEW) {
                     ui.category = Category.VIEW; act.selectTool(Tool.NONE)
                 }
@@ -1242,11 +1267,11 @@ fun ToolChip(icon: ImageVector, label: String, selected: Boolean, onClick: () ->
     val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     Column(
         Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(14.dp)).background(bg).clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp).widthIn(min = 52.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp).widthIn(min = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, label, tint = fg, modifier = Modifier.size(24.dp))
-        Text(label, fontSize = 11.sp, color = fg, maxLines = 1)
+        Icon(icon, label, tint = fg, modifier = Modifier.size(22.dp))
+        Text(label, fontSize = 10.5.sp, color = fg, maxLines = 1)
     }
 }
 
@@ -1254,14 +1279,14 @@ fun ToolChip(icon: ImageVector, label: String, selected: Boolean, onClick: () ->
 fun CatButton(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
     val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
-        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
+        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             Modifier.clip(RoundedCornerShape(50)).background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                .padding(horizontal = 16.dp, vertical = 3.dp)
-        ) { Icon(icon, label, tint = fg) }
-        Text(label, fontSize = 11.sp, color = fg, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                .padding(horizontal = 14.dp, vertical = 2.dp)
+        ) { Icon(icon, label, tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else fg, modifier = Modifier.size(22.dp)) }
+        Text(label, fontSize = 10.5.sp, color = fg, maxLines = 1, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
     }
 }
 

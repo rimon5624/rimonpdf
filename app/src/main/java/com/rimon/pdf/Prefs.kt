@@ -142,10 +142,19 @@ object Prefs {
         set(v) = sp.edit().putString("cert_name", v).apply()
 
     // ---------------- AI ----------------
-    /** Google Gemini API key (free tier; PAID beyond the free quota). */
+    /** Google Gemini API key (free tier; PAID beyond the free quota). Encrypted with the Android Keystore. */
     var geminiKey: String
-        get() = sp.getString("gemini_key", "")!!
-        set(v) = sp.edit().putString("gemini_key", v.trim()).apply()
+        get() {
+            val plain = sp.getString("gemini_key", "")!!
+            if (plain.isNotEmpty()) { geminiKey = plain; sp.edit().remove("gemini_key").apply(); return plain } // migrate old plain value
+            val enc = sp.getString("gemini_key_enc", "")!!
+            return if (enc.isEmpty()) "" else SecureStore.decrypt(enc) ?: ""
+        }
+        set(v) {
+            val t = v.trim()
+            if (t.isEmpty()) sp.edit().remove("gemini_key_enc").apply()
+            else SecureStore.encrypt(t)?.let { sp.edit().putString("gemini_key_enc", it).apply() }
+        }
     var geminiModel: String
         get() = sp.getString("gemini_model", com.rimon.pdf.pdf.Gemini.DEFAULT_MODEL)!!
         set(v) = sp.edit().putString("gemini_model", v).apply()
@@ -165,4 +174,39 @@ object Prefs {
     // ---------------- signatures ----------------
     val signatureDir: File get() = File(filesDir, "signatures").apply { mkdirs() }
     fun signatures(): List<File> = signatureDir.listFiles()?.filter { it.extension == "png" }?.sortedByDescending { it.lastModified() } ?: emptyList()
+}
+
+
+/** AES-256-GCM with a key that never leaves the Android Keystore. */
+object SecureStore {
+    private const val ALIAS = "rimonpdf_secret"
+
+    private fun key(): javax.crypto.SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(ALIAS, null) as? java.security.KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val gen = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            android.security.keystore.KeyGenParameterSpec.Builder(ALIAS,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    fun encrypt(plain: String): String? = try {
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, key())
+        val out = c.iv + c.doFinal(plain.toByteArray(Charsets.UTF_8))
+        android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP)
+    } catch (e: Exception) { null }
+
+    fun decrypt(enc: String): String? = try {
+        val all = android.util.Base64.decode(enc, android.util.Base64.NO_WRAP)
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, key(), javax.crypto.spec.GCMParameterSpec(128, all, 0, 12))
+        String(c.doFinal(all, 12, all.size - 12), Charsets.UTF_8)
+    } catch (e: Exception) { null }
 }

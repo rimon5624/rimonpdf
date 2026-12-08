@@ -263,6 +263,11 @@ fun AiSheet(act: ViewerActivity, selection: String?, close: () -> Unit) {
                 }
                 Spacer(Modifier.height(6.dp))
                 if (Prefs.geminiKey.isBlank()) {
+                    var wizard by remember { mutableStateOf(false) }
+                    Button(onClick = { wizard = true }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Filled.AutoFixHigh, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.gemini_wizard))
+                    }
+                    if (wizard) GeminiWizard { saved -> wizard = false; if (saved) { key = Prefs.geminiKey; model = Prefs.geminiModel } }
                     Text(stringResource(R.string.gemini_key_how), fontSize = 12.sp)
                     OutlinedTextField(key, { key = it }, singleLine = true, label = { Text(stringResource(R.string.gemini_key)) },
                         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
