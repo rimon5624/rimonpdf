@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.rimon.pdf
 
@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -121,6 +122,9 @@ class ViewerUi {
     var diffs by mutableStateOf<List<DiffItem>?>(null)
     var cropOn by mutableStateOf(false)
     var opened by mutableStateOf(false)
+    var bottomBarPx by mutableStateOf(0)
+    var stylusActive by mutableStateOf(false)
+    var quickPaletteOpen by mutableStateOf(false)
 }
 
 class ViewerActivity : AppCompatActivity() {
@@ -178,7 +182,10 @@ class ViewerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val darkUi = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val barStyle = if (darkUi) androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            else androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
         session = DocSession(this, lifecycleScope)
         docView = PdfDocView(this)
         docView.viewMode = try { ViewMode.valueOf(Prefs.viewMode) } catch (e: Exception) { ViewMode.VERTICAL }
@@ -306,10 +313,20 @@ class ViewerActivity : AppCompatActivity() {
 
     fun setToolColor(c: Int) {
         docView.style.color = c; Prefs.setToolColor(ui.tool.name, c); ui.styleVersion++; docView.invalidate()
+        if (ui.tool == Tool.PEN) docView.quickPenStyle.color = c
     }
 
     fun setToolWidth(w: Float) {
         docView.style.width = w; Prefs.setToolWidth(ui.tool.name, w); ui.styleVersion++
+        if (ui.tool == Tool.PEN) docView.quickPenStyle.width = w
+    }
+
+    /** S Pen colour/width used when writing without a selected tool (shared with the Pen tool). */
+    fun setQuickPen(color: Int? = null, width: Float? = null) {
+        color?.let { docView.quickPenStyle.color = it; Prefs.setToolColor(Tool.PEN.name, it) }
+        width?.let { docView.quickPenStyle.width = it; Prefs.setToolWidth(Tool.PEN.name, it) }
+        if (ui.tool == Tool.PEN) { docView.style.color = docView.quickPenStyle.color; docView.style.width = docView.quickPenStyle.width }
+        ui.styleVersion++
     }
 
     private val listener = object : DocViewListener {
@@ -353,6 +370,7 @@ class ViewerActivity : AppCompatActivity() {
         override fun onEditTextLine(page: Int, glyphs: List<Glyph>) { ui.dlg = Dlg.EditText(page, glyphs) }
         override fun onPolygonChanged(points: Int) { ui.polyPoints = points }
         override fun onAutoScrollStopped() { ui.autoScrolling = false }
+        override fun onStylusSeen() { ui.stylusActive = true }
     }
 
     fun editAnnot(a: Annot) {
@@ -788,7 +806,9 @@ fun ViewerScreen(act: ViewerActivity) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color(0xFFE2E2E6))) {
+    val dark = isAppDark()
+    LaunchedEffect(dark) { view.darkBackground = dark }
+    Box(Modifier.fillMaxSize().background(if (dark) Color(0xFF121011) else Color(0xFFE4E1E2))) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
 
         // ---------------- top bar ----------------
@@ -804,7 +824,9 @@ fun ViewerScreen(act: ViewerActivity) {
         if (s.pageCount > 0) {
             Surface(
                 shape = RoundedCornerShape(50), color = Color(0xCC222222),
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = if (ui.barsVisible || ui.tool != Tool.NONE) 150.dp else 24.dp)
+                modifier = Modifier.align(Alignment.BottomStart)
+                    .padding(start = 14.dp, bottom = if (ui.barsVisible || ui.tool != Tool.NONE) with(LocalDensity.current) { ui.bottomBarPx.toDp() } + 12.dp else 24.dp)
+                    .navigationBarsPadding()
                     .clickable { ui.dlg = Dlg.GoTo }
             ) {
                 Text("${ui.page + 1} / ${s.pageCount}", color = Color.White, fontSize = 13.sp,
@@ -824,6 +846,7 @@ fun ViewerScreen(act: ViewerActivity) {
         ui.textSel?.let { sel -> TextSelectionPopup(act, sel.third) }
         ui.selected?.let { a -> AnnotPopup(act, a) }
         ToolBanners(act)
+        QuickPenButton(act)
 
         // ---------------- read aloud bar ----------------
         if (ui.speaking) {
@@ -869,7 +892,7 @@ fun ViewerScreen(act: ViewerActivity) {
 fun TopBar(act: ViewerActivity) {
     val s = act.session; val ui = act.ui
     var menu by remember { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f), shadowElevation = 4.dp) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
       Column(Modifier.statusBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
@@ -971,6 +994,50 @@ fun TabStrip(act: ViewerActivity) {
     }
 }
 
+/** Floating S Pen colour button: shown once a pen was used and no tool is selected. */
+@Composable
+fun QuickPenButton(act: ViewerActivity) {
+    val ui = act.ui
+    if (!ui.stylusActive || ui.tool != Tool.NONE || !act.docView.quickDraw) return
+    val ver = ui.styleVersion
+    val qc = remember(ver) { act.docView.quickPenStyle.color }
+    val qw = remember(ver) { act.docView.quickPenStyle.width }
+    val bottom = with(LocalDensity.current) { (if (ui.barsVisible) ui.bottomBarPx else 0).toDp() } + 16.dp
+    Box(Modifier.fillMaxSize().navigationBarsPadding().padding(end = 14.dp, bottom = bottom), contentAlignment = Alignment.BottomEnd) {
+        Column(horizontalAlignment = Alignment.End) {
+            AnimatedVisibility(ui.quickPaletteOpen) {
+                Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 10.dp, modifier = Modifier.padding(bottom = 10.dp).widthIn(max = 320.dp)) {
+                    Column(Modifier.padding(10.dp)) {
+                        Text(stringResource(R.string.spen_color), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow {
+                            palette.forEach { c ->
+                                val sel = c == qc
+                                Box(Modifier.padding(3.dp).size(if (sel) 32.dp else 28.dp).clip(CircleShape).background(Color(c))
+                                    .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                                    .clickable { act.setQuickPen(color = c) })
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.thickness), fontSize = 12.sp, modifier = Modifier.width(52.dp))
+                            var w by remember(ver) { mutableStateOf(qw) }
+                            Slider(w, { w = it; act.setQuickPen(width = it) }, valueRange = 0.5f..12f, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 8.dp,
+                modifier = Modifier.size(52.dp).clickable { ui.quickPaletteOpen = !ui.quickPaletteOpen }) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(Color(qc)).border(2.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                    Icon(Icons.Filled.Edit, stringResource(R.string.spen_color), Modifier.size(16.dp),
+                        tint = if (androidx.core.graphics.ColorUtils.calculateLuminance(qc) > 0.5) Color.Black else Color.White)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ToolBanners(act: ViewerActivity) {
     val ui = act.ui; val s = act.session; val v = act.docView
@@ -1030,7 +1097,7 @@ fun SearchBar(act: ViewerActivity) {
         view.currentHit = h.page to h.rect
         view.goToPage(h.page, true, PointF(h.rect.centerX(), h.rect.centerY()))
     }
-    Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
         Column(Modifier.statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { ui.searchOpen = false; s.clearSearch(); view.currentHit = null }) {
@@ -1109,7 +1176,9 @@ val palette = listOf(
 @Composable
 fun BottomTools(act: ViewerActivity) {
     val ui = act.ui
-    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f), shadowElevation = 10.dp, shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 10.dp,
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+        modifier = Modifier.onGloballyPositioned { act.ui.bottomBarPx = it.size.height }) {
         Column(Modifier.navigationBarsPadding()) {
             // style strip
             AnimatedVisibility(visible = ui.styleOpen && ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER && ui.tool != Tool.SIGNATURE && ui.tool != Tool.IMAGE && ui.tool != Tool.REDACT && ui.tool != Tool.EDIT_TEXT) {
@@ -1207,7 +1276,7 @@ fun StyleStrip(act: ViewerActivity) {
                 val sel = remember(ver) { st.color } == c
                 Box(
                     Modifier.padding(3.dp).size(if (sel) 32.dp else 28.dp).clip(CircleShape).background(Color(c))
-                        .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color(0x33000000), CircleShape)
+                        .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
                         .clickable { act.setToolColor(c) }
                 )
             }
@@ -1298,7 +1367,7 @@ fun AnnotPopup(act: ViewerActivity, a: Annot) {
                 if (colors) {
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(6.dp)) {
                         palette.forEach { c ->
-                            Box(Modifier.padding(3.dp).size(28.dp).clip(CircleShape).background(Color(c)).border(1.dp, Color(0x33000000), CircleShape)
+                            Box(Modifier.padding(3.dp).size(28.dp).clip(CircleShape).background(Color(c)).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
                                 .clickable {
                                     val n: Annot = when (a) {
                                         is Annot.Ink -> a.copy(color = c); is Annot.Markup -> a.copy(color = c)

@@ -43,6 +43,7 @@ interface DocViewListener {
     fun onEditTextLine(page: Int, glyphs: List<Glyph>) {}
     fun onPolygonChanged(points: Int) {}
     fun onAutoScrollStopped() {}
+    fun onStylusSeen() {}
 }
 
 @SuppressLint("ViewConstructor")
@@ -721,7 +722,7 @@ class PdfDocView(context: Context) : View(context) {
             multiTouch = false; lastScrollTime = System.currentTimeMillis(); stopAutoScroll()
             val tt = e.getToolType(0)
             gStylus = tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER
-            if (gStylus) stylusSeen = true
+            if (gStylus && !stylusSeen) { stylusSeen = true; listener?.onStylusSeen() }
             val btn = (e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
             gStyle = style
             gTool = when {

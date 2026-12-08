@@ -615,7 +615,7 @@ fun ReflowDialog(act: ViewerActivity, close: () -> Unit) {
                 LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)) {
                     items((0 until s.pageCount).toList()) { p ->
                         val text by produceState<String?>(null, p) { value = s.textOfPage(p) }
-                        Text(stringResource(R.string.page_n, p + 1), color = Rimon, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+                        Text(stringResource(R.string.page_n, p + 1), color = if (night) Color(0xFFFFB3B1) else Rimon, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
                         val t = text
                         if (t == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                         else if (t.isBlank()) Text(stringResource(R.string.no_text_on_page), color = fg.copy(alpha = 0.6f), fontSize = 13.sp)

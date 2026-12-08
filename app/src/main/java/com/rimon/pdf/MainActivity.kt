@@ -131,7 +131,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val darkUi = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val barStyle = if (darkUi) androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            else androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
         setContent {
             RimonTheme {
                 var chosen by remember { mutableStateOf(Prefs.languageChosen) }
@@ -448,7 +451,7 @@ fun RecentRow(act: MainActivity, r: RecentFile) {
                 ).joinToString(" · "),
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (r.page > 0) Text(stringResource(R.string.continue_page, r.page + 1), fontSize = 12.sp, color = Rimon)
+            if (r.page > 0) Text(stringResource(R.string.continue_page, r.page + 1), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
             @Suppress("UNUSED_VARIABLE") val unused = ctx
         }
         IconButton(onClick = { Prefs.toggleFavorite(r.uri); act.recents = Prefs.recents() }) {
@@ -485,7 +488,7 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
                 Text(stringResource(R.string.app_theme), fontWeight = FontWeight.SemiBold)
                 Row {
                     listOf("SYSTEM" to R.string.theme_system, "LIGHT" to R.string.theme_light, "DARK" to R.string.theme_dark).forEach { (k, l) ->
-                        FilterChip(theme == k, { theme = k; Prefs.appTheme = k; act.recreate() }, label = { Text(stringResource(l)) })
+                        FilterChip(theme == k, { theme = k; Prefs.appTheme = k; com.rimon.pdf.ui.applyNightMode() }, label = { Text(stringResource(l)) })
                         Spacer(Modifier.width(6.dp))
                     }
                 }

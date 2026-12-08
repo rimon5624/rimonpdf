@@ -373,4 +373,5 @@
     <string name="unlock_title">פתיחת RimonPDF</string>
     <string name="watermark">סימן מים</string>
     <string name="watermark_text">טקסט סימן המים</string>
+    <string name="spen_color">צבע ה-S Pen</string>
 </resources>

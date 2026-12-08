@@ -125,7 +125,7 @@ fun ColorRow(selected: Int, onPick: (Int) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         palette.forEach { c ->
             Box(Modifier.padding(3.dp).size(if (c == selected) 32.dp else 28.dp).clip(CircleShape).background(Color(c))
-                .border(if (c == selected) 3.dp else 1.dp, if (c == selected) MaterialTheme.colorScheme.primary else Color(0x33000000), CircleShape)
+                .border(if (c == selected) 3.dp else 1.dp, if (c == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
                 .clickable { onPick(c) })
         }
     }
@@ -344,7 +344,7 @@ fun StampDialog(act: ViewerActivity, d: Dlg.Stamp, close: () -> Unit) {
                         row.forEach { (t, hex) ->
                             val c = Color(AColor.parseColor(hex))
                             Box(
-                                Modifier.weight(1f).padding(4.dp).clip(RoundedCornerShape(10.dp)).border(2.dp, c, RoundedCornerShape(10.dp))
+                                Modifier.weight(1f).padding(4.dp).clip(RoundedCornerShape(10.dp)).background(Color.White).border(2.dp, c, RoundedCornerShape(10.dp))
                                     .clickable { pick(t, hex) }.padding(vertical = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) { Text(t, color = c, fontWeight = FontWeight.Bold, maxLines = 1) }
@@ -875,7 +875,7 @@ fun HelpDialog(close: () -> Unit) {
                         R.string.h_ai_t to R.string.h_ai,
                         R.string.h_spen_t to R.string.h_spen,
                     ).forEach { (t, b) ->
-                        Text(stringResource(t), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Rimon, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
+                        Text(stringResource(t), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
                         Text(stringResource(b), fontSize = 14.sp, lineHeight = 21.sp)
                     }
                 }

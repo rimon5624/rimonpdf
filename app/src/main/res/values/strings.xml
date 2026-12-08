@@ -374,4 +374,5 @@
     <string name="unlock_title">Unlock RimonPDF</string>
     <string name="watermark">Watermark</string>
     <string name="watermark_text">Watermark text</string>
+    <string name="spen_color">S Pen color</string>
 </resources>

@@ -7,6 +7,7 @@ class RimonApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        com.rimon.pdf.ui.applyNightMode()
         PdfOps.init(this)
         com.rimon.pdf.pdf.DigitalSign.dir = java.io.File(filesDir, "certs")
     }
