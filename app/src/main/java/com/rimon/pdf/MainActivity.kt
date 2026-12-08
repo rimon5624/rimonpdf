@@ -46,6 +46,9 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.rimon.pdf.pdf.PdfOps
+import com.rimon.pdf.pdf.PdfTools
+import com.rimon.pdf.pdf.Security
+import androidx.core.content.FileProvider
 import com.rimon.pdf.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -60,6 +63,9 @@ class MainActivity : AppCompatActivity() {
 
     var recents by mutableStateOf(listOf<RecentFile>())
     var busy by mutableStateOf<String?>(null)
+    var locked by mutableStateOf(Prefs.appLock && !Lock.unlocked)
+    var unlockFile by mutableStateOf<File?>(null)      // waiting for a password
+    var progress by mutableStateOf<Pair<Int, Int>?>(null)
     private var pendingOutput: File? = null
 
     val openLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { openUri(it, persist = true) } }
@@ -100,16 +106,101 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    val unlockLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val f = File(cacheDir, "unlock_${System.currentTimeMillis()}.pdf")
+            val sec = withContext(Dispatchers.IO) {
+                contentResolver.openInputStream(uri)!!.use { i -> FileOutputStream(f).use { i.copyTo(it) } }
+                PdfTools.security(f)
+            }
+            when (sec) {
+                Security.NONE -> toast(R.string.not_protected)
+                Security.RESTRICTED -> finishUnlock(f, null)
+                Security.PASSWORD -> unlockFile = f
+            }
+        }
+    }
+
+    /** Removes the password (requires the correct one) and/or owner restrictions, then saves a copy. */
+    fun finishUnlock(f: File, password: String?) {
+        produce(getString(R.string.working), f.nameWithoutExtension.substringBefore("unlock_").ifBlank { "Unlocked" }) { out ->
+            if (password != null) PdfOps.decryptTo(f, password, out) else PdfTools.stripSecurity(f, out)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             RimonTheme {
                 var chosen by remember { mutableStateOf(Prefs.languageChosen) }
-                if (!chosen) LanguagePicker { tag -> Prefs.languageChosen = true; chosen = true; setLang(tag) }
-                else HomeScreen(this)
+                when {
+                    !chosen -> LanguagePicker { tag -> Prefs.languageChosen = true; chosen = true; setLang(tag) }
+                    locked -> LockedScreen { askUnlock() }
+                    else -> HomeScreen(this)
+                }
             }
         }
+        if (locked) askUnlock()
+    }
+
+    fun askUnlock() {
+        Lock.authenticate(this, getString(R.string.unlock_title)) { ok -> if (ok) locked = false }
+    }
+
+    // ---------------- library search ----------------
+    data class LibHit(val uri: String, val name: String, val page: Int, val snippet: String)
+
+    private fun indexFile(r: RecentFile): List<String>? {
+        val dir = File(filesDir, "index").apply { mkdirs() }
+        val idx = File(dir, "${r.uri.hashCode()}.txt")
+        val u = Uri.parse(r.uri)
+        val tmp = File(cacheDir, "idx_${r.uri.hashCode()}.pdf")
+        try {
+            (if (u.scheme == "file") File(u.path ?: "").inputStream() else contentResolver.openInputStream(u))?.use { i -> FileOutputStream(tmp).use { i.copyTo(it) } }
+                ?: return null
+        } catch (e: Exception) { return null }
+        val stamp = "${tmp.length()}"
+        if (idx.exists()) {
+            val txt = idx.readText()
+            if (txt.substringBefore('\n') == stamp) { tmp.delete(); return txt.substringAfter('\n').split('\u000C') }
+        }
+        return try {
+            val pages = PdfOps.load(tmp).use { doc -> (0 until doc.numberOfPages).map { p -> val t = PdfOps.extractPageText(doc, p); t.logicalText(t.glyphs) } }
+            idx.writeText(stamp + "\n" + pages.joinToString("\u000C"))
+            pages
+        } catch (e: Exception) { null } finally { tmp.delete() }
+    }
+
+    suspend fun librarySearch(q: String): List<LibHit> = withContext(Dispatchers.IO) {
+        val query = q.trim().lowercase()
+        val out = ArrayList<LibHit>()
+        val files = Prefs.recents().filter { !Prefs.isLocked(it.uri) }
+        files.forEachIndexed { i, r ->
+            progress = i to files.size
+            val pages = indexFile(r) ?: return@forEachIndexed
+            pages.forEachIndexed { p, text ->
+                val low = text.lowercase()
+                var at = low.indexOf(query)
+                var n = 0
+                while (at >= 0 && n < 3) {
+                    val a = (at - 40).coerceAtLeast(0); val b = (at + query.length + 40).coerceAtMost(text.length)
+                    out.add(LibHit(r.uri, r.name, p, text.substring(a, b).replace('\n', ' ')))
+                    at = low.indexOf(query, at + query.length); n++
+                }
+            }
+        }
+        progress = null
+        out
+    }
+
+    fun openHit(h: LibHit, q: String) {
+        val u = Uri.parse(h.uri)
+        val i = Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_SEARCH, q).putExtra(ViewerActivity.EXTRA_PAGE, h.page)
+        if (u.scheme == "file") i.data = FileProvider.getUriForFile(this, "$packageName.files", File(u.path ?: "")) else i.data = u
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        startActivity(i)
     }
 
     override fun onResume() {
@@ -137,7 +228,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun openFile(f: File) {
-        startActivity(Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_PATH, f.absolutePath))
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+        startActivity(Intent(this, ViewerActivity::class.java).setData(uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
     }
 
     fun openRecent(r: RecentFile) {
@@ -212,6 +305,7 @@ fun HomeScreen(act: MainActivity) {
     var tab by remember { mutableStateOf(0) }
     var settings by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf(false) }
     val list = if (tab == 0) act.recents else act.recents.filter { it.favorite }
 
     Scaffold(
@@ -227,7 +321,8 @@ fun HomeScreen(act: MainActivity) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { help = true }) { Icon(Icons.AutoMirrored.Filled.Help, stringResource(R.string.help)) }
+                    IconButton(onClick = { search = true }) { Icon(Icons.Filled.ManageSearch, stringResource(R.string.library_search)) }
+                    IconButton(onClick = { help = true }) { Icon(Icons.Filled.QuestionMark, stringResource(R.string.help)) }
                     IconButton(onClick = { settings = true }) { Icon(Icons.Filled.Settings, stringResource(R.string.settings)) }
                 }
             )
@@ -250,6 +345,10 @@ fun HomeScreen(act: MainActivity) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     ActionCard(Icons.Filled.Collections, stringResource(R.string.images_to_pdf), Color(0xFF2E7D32), Modifier.weight(1f)) { act.imagesLauncher.launch("image/*") }
                     ActionCard(Icons.Filled.MergeType, stringResource(R.string.merge_pdfs), Color(0xFF6A1B9A), Modifier.weight(1f)) { act.mergeLauncher.launch(arrayOf("application/pdf")) }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    ActionCard(Icons.Filled.LockOpen, stringResource(R.string.remove_password_tool), Color(0xFFE65100), Modifier.weight(1f)) { act.unlockLauncher.launch(arrayOf("application/pdf")) }
+                    ActionCard(Icons.Filled.ManageSearch, stringResource(R.string.library_search), Color(0xFF00838F), Modifier.weight(1f)) { search = true }
                 }
                 Spacer(Modifier.height(12.dp))
                 TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
@@ -277,6 +376,29 @@ fun HomeScreen(act: MainActivity) {
         }
     }
     if (settings) HomeSettings(act) { settings = false }
+    if (search) LibrarySearchDialog(act) { search = false }
+    act.unlockFile?.let { f ->
+        var pw by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { act.unlockFile = null },
+            icon = { Icon(Icons.Filled.Lock, null) },
+            title = { Text(stringResource(R.string.password_required)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.unlock_body))
+                    OutlinedTextField(pw, { pw = it }, singleLine = true, label = { Text(stringResource(R.string.password)) },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val ok = try { com.tom_roush.pdfbox.pdmodel.PDDocument.load(f, pw).close(); true } catch (e: Exception) { false }
+                    if (ok) { act.unlockFile = null; act.finishUnlock(f, pw) } else act.toast(R.string.wrong_password)
+                }) { Text(stringResource(R.string.remove_password)) }
+            },
+            dismissButton = { TextButton(onClick = { act.unlockFile = null }) { Text(stringResource(R.string.cancel)) } }
+        )
+    }
     if (help) HelpDialog { help = false }
 }
 
@@ -299,7 +421,8 @@ fun ActionCard(icon: ImageVector, label: String, color: Color, modifier: Modifie
 @Composable
 fun RecentRow(act: MainActivity, r: RecentFile) {
     var menu by remember { mutableStateOf(false) }
-    val thumb = remember(r.thumb) { r.thumb?.let { android.graphics.BitmapFactory.decodeFile(it)?.asImageBitmap() } }
+    val isLocked = remember(r.uri) { Prefs.isLocked(r.uri) }
+    val thumb = remember(r.thumb) { if (isLocked) null else r.thumb?.let { android.graphics.BitmapFactory.decodeFile(it)?.asImageBitmap() } }
     Row(
         Modifier.fillMaxWidth().combinedClickable(onClick = { act.openRecent(r) }, onLongClick = { menu = true })
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -311,7 +434,7 @@ fun RecentRow(act: MainActivity, r: RecentFile) {
             contentAlignment = Alignment.Center
         ) {
             if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Icon(Icons.Filled.PictureAsPdf, null, tint = Rimon)
+            else Icon(if (isLocked) Icons.Filled.Lock else Icons.Filled.PictureAsPdf, null, tint = Rimon)
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -367,6 +490,21 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                var appLock by remember { mutableStateOf(Prefs.appLock) }
+                SwitchRow(stringResource(R.string.app_lock), appLock) { on ->
+                    if (on && !Lock.available(act)) act.toast(R.string.lock_unavailable)
+                    else { appLock = on; Prefs.appLock = on; if (on) Lock.unlocked = true }
+                }
+                var profile by remember { mutableStateOf(false) }
+                OutlinedButton(onClick = { profile = true }) { Icon(Icons.Filled.Badge, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.my_details)) }
+                if (profile) ProfileDialog { profile = false }
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.ai_tab_gemini), fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.gemini_paid_note), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                var key by remember { mutableStateOf(Prefs.geminiKey) }
+                OutlinedTextField(key, { key = it; Prefs.geminiKey = it }, singleLine = true, label = { Text(stringResource(R.string.gemini_key)) },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = { Prefs.clearRecents(); act.recents = Prefs.recents() }) {
                     Icon(Icons.Filled.DeleteSweep, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.clear_recents))
                 }
@@ -378,4 +516,64 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = close) { Text(stringResource(R.string.ok)) } }
     )
+}
+
+
+@Composable
+fun LockedScreen(onUnlock: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFE2435A), Color(0xFF7A0F22)))), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Filled.Fingerprint, null, tint = Color.White, modifier = Modifier.size(88.dp))
+            Spacer(Modifier.height(16.dp))
+            Text("RimonPDF", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(24.dp))
+            Button(onClick = onUnlock, colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Rimon)) {
+                Text(stringResource(R.string.unlock_title))
+            }
+        }
+    }
+}
+
+@Composable
+fun LibrarySearchDialog(act: MainActivity, close: () -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<MainActivity.LibHit>?>(null) }
+    var running by remember { mutableStateOf(false) }
+    val co = rememberCoroutineScope()
+    androidx.compose.ui.window.Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.systemBarsPadding().padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = close) { Icon(Icons.Filled.Close, stringResource(R.string.close)) }
+                    Text(stringResource(R.string.library_search), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedTextField(q, { q = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text(stringResource(R.string.search_hint)) },
+                    shape = RoundedCornerShape(28.dp),
+                    trailingIcon = {
+                        IconButton(enabled = q.isNotBlank() && !running, onClick = {
+                            running = true; hits = null
+                            co.launch { hits = act.librarySearch(q); running = false }
+                        }) { Icon(Icons.Filled.Search, stringResource(R.string.search)) }
+                    })
+                Text(stringResource(R.string.library_search_body), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
+                val pr = act.progress
+                if (running) LinearProgressIndicator(progress = { if (pr != null && pr.second > 0) pr.first.toFloat() / pr.second else 0f }, modifier = Modifier.fillMaxWidth())
+                val hl = hits
+                if (hl != null) {
+                    Text(stringResource(R.string.lib_results, hl.size, hl.map { it.uri }.distinct().size), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    LazyColumn {
+                        items(hl) { h ->
+                            ListItem(
+                                headlineContent = { Text(h.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = { Text("…" + h.snippet + "…", maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp) },
+                                trailingContent = { Text(stringResource(R.string.page_n, h.page + 1), fontSize = 12.sp) },
+                                leadingContent = { Icon(Icons.Filled.PictureAsPdf, null, tint = Rimon) },
+                                modifier = Modifier.clickable { act.openHit(h, q.trim()) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

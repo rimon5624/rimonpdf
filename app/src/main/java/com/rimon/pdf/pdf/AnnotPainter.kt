@@ -39,7 +39,15 @@ object AnnotPainter {
             is Annot.Ink -> {
                 p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND
                 p.color = a.color; p.strokeWidth = a.width; p.alpha = (a.opacity * 255).toInt()
-                a.strokes.forEach { c.drawPath(smoothPath(it), p) }
+                val pr = a.pressures
+                a.strokes.forEachIndexed { si, st ->
+                    val ps = pr?.getOrNull(si)
+                    if (ps == null || ps.size != st.size || st.size < 2) c.drawPath(smoothPath(st), p)
+                    else for (i in 1 until st.size) {
+                        p.strokeWidth = pressureWidth(a.width, (ps[i - 1] + ps[i]) / 2f)
+                        c.drawLine(st[i - 1].x, st[i - 1].y, st[i].x, st[i].y, p)
+                    }
+                }
             }
             is Annot.Markup -> {
                 p.color = a.color
@@ -100,6 +108,58 @@ object AnnotPainter {
                 }
             }
             is Annot.Stamp -> drawStamp(c, a.rect, a.text, a.color, p)
+            is Annot.Replace -> {
+                p.style = Paint.Style.FILL; p.color = Color.WHITE
+                c.drawRect(a.cover, p)
+                tp.reset(); tp.isAntiAlias = true; tp.color = a.color; tp.textSize = a.fontSize
+                tp.typeface = if (a.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                val w = max(10, a.cover.width().toInt())
+                val layout = StaticLayout.Builder.obtain(a.text, 0, a.text.length, tp, w)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build()
+                c.save(); c.translate(a.cover.left, a.cover.top); layout.draw(c); c.restore()
+            }
+            is Annot.Redact -> {
+                p.style = Paint.Style.FILL; p.color = Color.argb(150, 0, 0, 0)
+                c.drawRect(a.rect, p)
+                p.style = Paint.Style.STROKE; p.color = Color.rgb(229, 57, 53); p.strokeWidth = 1.2f
+                c.drawRect(a.rect, p)
+                c.save(); c.clipRect(a.rect)
+                var x = a.rect.left - a.rect.height()
+                while (x < a.rect.right) { c.drawLine(x, a.rect.bottom, x + a.rect.height(), a.rect.top, p); x += 7f }
+                c.restore()
+            }
+            is Annot.Measure -> drawMeasure(c, a, p)
+        }
+    }
+
+    fun pressureWidth(w: Float, pressure: Float) = w * (0.35f + 0.9f * pressure.coerceIn(0f, 1f))
+
+    fun drawMeasure(c: Canvas, a: Annot.Measure, p: Paint) {
+        val pts = a.points; if (pts.isEmpty()) return
+        p.style = Paint.Style.STROKE; p.color = a.color; p.strokeWidth = a.width
+        p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND
+        val path = Path(); path.moveTo(pts[0].x, pts[0].y)
+        pts.drop(1).forEach { path.lineTo(it.x, it.y) }
+        if (a.closed && pts.size > 2) {
+            path.close()
+            p.style = Paint.Style.FILL; p.alpha = 45; c.drawPath(path, p); p.alpha = 255; p.style = Paint.Style.STROKE
+        }
+        c.drawPath(path, p)
+        if (!a.closed && pts.size >= 2) {
+            for ((e, o) in listOf(pts.first() to pts[1], pts.last() to pts[pts.size - 2])) {
+                val ang = atan2(o.y - e.y, o.x - e.x) + (Math.PI / 2).toFloat()
+                val t = 6f
+                c.drawLine(e.x - t * cos(ang), e.y - t * sin(ang), e.x + t * cos(ang), e.y + t * sin(ang), p)
+            }
+        } else pts.forEach { pt -> p.style = Paint.Style.FILL; c.drawCircle(pt.x, pt.y, a.width * 1.4f, p); p.style = Paint.Style.STROKE }
+        if (a.label.isNotEmpty()) {
+            val lp = a.labelPoint()
+            tp.reset(); tp.isAntiAlias = true; tp.textSize = 9f; tp.typeface = Typeface.DEFAULT_BOLD; tp.color = Color.WHITE
+            val tw = tp.measureText(a.label)
+            val bg = RectF(lp.x - tw / 2 - 4f, lp.y - 15f, lp.x + tw / 2 + 4f, lp.y - 2f)
+            p.style = Paint.Style.FILL; p.color = a.color
+            c.drawRoundRect(bg, 4f, 4f, p)
+            c.drawText(a.label, bg.left + 4f, bg.bottom - 3.5f, tp)
         }
     }
 
@@ -149,6 +209,8 @@ object AnnotPainter {
             ShapeType.LINE, ShapeType.ARROW -> distToSeg(pt, a.start, a.end) < rad + a.width
             else -> a.bounds().contains(pt.x, pt.y)
         }
+        is Annot.Measure -> if (a.closed) a.bounds().contains(pt.x, pt.y)
+            else (1 until a.points.size).any { distToSeg(pt, a.points[it - 1], a.points[it]) < rad + a.width }
         is Annot.Markup -> a.rects.any { RectF(it).apply { inset(-rad / 2, -rad / 2) }.contains(pt.x, pt.y) }
         else -> RectF(a.bounds()).apply { inset(-rad / 2, -rad / 2) }.contains(pt.x, pt.y)
     }

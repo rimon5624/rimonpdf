@@ -49,6 +49,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.rimon.pdf.pdf.*
 import com.rimon.pdf.ui.Rimon
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -79,6 +80,18 @@ fun ViewerDialogs(act: ViewerActivity) {
         is Dlg.Existing -> ExistingDialog(act, d.e, close)
         is Dlg.ConfirmExit -> ConfirmExitDialog(act, close)
         is Dlg.Help -> HelpDialog(close)
+        is Dlg.EditText -> EditTextDialog(act, d, close)
+        is Dlg.Ocr -> OcrDialog(act, close)
+        is Dlg.Ai -> AiSheet(act, d.text, close)
+        is Dlg.Compare -> CompareSheet(act, close)
+        is Dlg.Marks -> MarksDialog(act, close)
+        is Dlg.DigitalSign -> DigitalSignSheet(act, close)
+        is Dlg.Reflow -> ReflowDialog(act, close)
+        is Dlg.ExportAnnots -> ExportAnnotsDialog(act, close)
+        is Dlg.ExportImages -> ExportImagesDialog(act, close)
+        is Dlg.Calibrate -> CalibrateDialog(act, close)
+        is Dlg.Profile -> ProfileDialog(close)
+        is Dlg.AutoScroll -> AutoScrollDialog(act, close)
     }
 }
 
@@ -131,6 +144,10 @@ fun TextInputDialog(act: ViewerActivity, d: Dlg.TextInput, close: () -> Unit) {
             Column {
                 OutlinedTextField(text, { text = it }, minLines = 3, modifier = Modifier.fillMaxWidth(),
                     textStyle = LocalTextStyle.current.copy(color = Color(color), fontSize = (size).sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal))
+                val chips = remember { Autofill.chips() + SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date()) }
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    chips.forEach { v -> AssistChip(onClick = { text = if (text.isEmpty()) v else "$text $v" }, label = { Text(v, maxLines = 1) }); Spacer(Modifier.width(6.dp)) }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.font_size), fontSize = 12.sp)
                     Slider(size, { size = it }, valueRange = 6f..48f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
@@ -413,6 +430,9 @@ fun annotLabel(a: Annot): String = when (a) {
     is Annot.Note -> "Note"
     is Annot.Image -> if (a.isSignature) "Signature" else "Image"
     is Annot.Stamp -> "Stamp"
+    is Annot.Replace -> "Edited text"
+    is Annot.Redact -> "Redaction"
+    is Annot.Measure -> "Measure"
 }
 
 @Composable
@@ -543,8 +563,17 @@ fun FormsSheet(act: ViewerActivity, close: () -> Unit) {
     }
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
-            Text(stringResource(R.string.fill_form), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.fill_form), fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                val fl0 = fields
+                if (!fl0.isNullOrEmpty()) FilledTonalButton(onClick = {
+                    if (!Autofill.hasProfile()) { act.ui.dlg = Dlg.Profile; return@FilledTonalButton }
+                    var n = 0
+                    fl0.filter { it.type == "text" && !it.readOnly }.forEach { f -> Autofill.suggest(f.name)?.let { values[f.name] = it; n++ } }
+                    act.toast(act.getString(R.string.autofilled_n, n))
+                }) { Icon(Icons.Filled.AutoFixHigh, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.fill_my_details)) }
+            }
+            TextButton(onClick = { act.ui.dlg = Dlg.Profile }) { Text(stringResource(R.string.my_details)) }
             val fl = fields
             when {
                 fl == null -> Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -615,6 +644,24 @@ fun SettingsSheet(act: ViewerActivity, close: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 FilterChip(mode == ViewMode.HORIZONTAL, { mode = ViewMode.HORIZONTAL; v.viewMode = mode; Prefs.viewMode = mode.name },
                     label = { Text(stringResource(R.string.horizontal)) }, leadingIcon = { Icon(Icons.Filled.SwapHoriz, null) })
+                Spacer(Modifier.width(8.dp))
+                FilterChip(mode == ViewMode.DOUBLE, { mode = ViewMode.DOUBLE; v.viewMode = mode; Prefs.viewMode = mode.name },
+                    label = { Text(stringResource(R.string.two_pages)) }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) })
+            }
+            if (mode == ViewMode.DOUBLE) {
+                var rtl by remember { mutableStateOf(Prefs.rtlSpreads) }
+                var cover by remember { mutableStateOf(Prefs.coverAlone) }
+                SwitchRow(stringResource(R.string.rtl_spreads), rtl) { rtl = it; Prefs.rtlSpreads = it; v.rtlSpreads = it }
+                SwitchRow(stringResource(R.string.cover_alone), cover) { cover = it; Prefs.coverAlone = it; v.coverAlone = it }
+            }
+            val scope = rememberCoroutineScope()
+            SwitchRow(stringResource(R.string.crop_margins), act.ui.cropOn) { on ->
+                act.ui.cropOn = on
+                if (!on) v.cropFrac = null
+                else scope.launch {
+                    val f = act.session.computeCropFrac()
+                    if (f == null) { act.toast(R.string.no_margins); act.ui.cropOn = false } else v.cropFrac = f
+                }
             }
             Spacer(Modifier.height(12.dp))
             Text(stringResource(R.string.reading_mode), fontWeight = FontWeight.SemiBold)
@@ -629,6 +676,13 @@ fun SettingsSheet(act: ViewerActivity, close: () -> Unit) {
                 Text(stringResource(R.string.keep_screen_on), modifier = Modifier.weight(1f))
                 Switch(keepOn, { keepOn = it; Prefs.keepScreenOn = it; act.applyKeepOn() })
             }
+            Spacer(Modifier.height(10.dp))
+            Text(stringResource(R.string.spen), fontWeight = FontWeight.SemiBold)
+            var penOnly by remember { mutableStateOf(Prefs.penOnly) }
+            var quick by remember { mutableStateOf(Prefs.quickDraw) }
+            SwitchRow(stringResource(R.string.pen_only), penOnly) { penOnly = it; Prefs.penOnly = it; v.penOnly = it }
+            SwitchRow(stringResource(R.string.quick_draw), quick) { quick = it; Prefs.quickDraw = it; v.quickDraw = it }
+            Text(stringResource(R.string.spen_hint), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             Text(stringResource(R.string.zoom), fontWeight = FontWeight.SemiBold)
             Row {
@@ -714,7 +768,7 @@ fun GoToDialog(act: ViewerActivity, close: () -> Unit) {
         onDismissRequest = close,
         title = { Text(stringResource(R.string.go_to_page)) },
         text = {
-            OutlinedTextField(t, { t = it.filter { c -> c.isDigit() } }, singleLine = true, label = { Text("1 – $n") },
+            OutlinedTextField(t, { t = it.filter { c -> c.isDigit() } }, singleLine = true, label = { Text("1 – $n", style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr)) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
         },
         confirmButton = {
@@ -803,7 +857,7 @@ fun HelpDialog(close: () -> Unit) {
         Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.86f)) {
             Column(Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.AutoMirrored.Filled.Help, null, tint = Rimon)
+                    Icon(Icons.Filled.QuestionMark, null, tint = Rimon)
                     Spacer(Modifier.width(10.dp))
                     Text(stringResource(R.string.help), fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     IconButton(onClick = close) { Icon(Icons.Filled.Close, stringResource(R.string.close)) }
@@ -817,6 +871,9 @@ fun HelpDialog(close: () -> Unit) {
                         R.string.h_pages_t to R.string.h_pages,
                         R.string.h_save_t to R.string.h_save,
                         R.string.h_more_t to R.string.h_more,
+                        R.string.h_tools_t to R.string.h_tools,
+                        R.string.h_ai_t to R.string.h_ai,
+                        R.string.h_spen_t to R.string.h_spen,
                     ).forEach { (t, b) ->
                         Text(stringResource(t), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Rimon, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
                         Text(stringResource(b), fontSize = 14.sp, lineHeight = 21.sp)
@@ -824,5 +881,14 @@ fun HelpDialog(close: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+
+@Composable
+fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 2.dp)) {
+        Text(label, modifier = Modifier.weight(1f), fontSize = 14.sp)
+        Switch(checked, onChange)
     }
 }

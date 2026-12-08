@@ -10,7 +10,8 @@ import android.graphics.RectF
 enum class Tool {
     NONE, TEXT_SELECT, HIGHLIGHT, UNDERLINE, STRIKEOUT, SQUIGGLY,
     PEN, HIGHLIGHTER, ERASER, TEXT, NOTE, RECT, ELLIPSE, LINE, ARROW,
-    SIGNATURE, IMAGE, STAMP, SELECT
+    SIGNATURE, IMAGE, STAMP, SELECT,
+    EDIT_TEXT, REDACT, MEASURE_DIST, MEASURE_AREA
 }
 
 enum class MarkupType { HIGHLIGHT, UNDERLINE, STRIKEOUT, SQUIGGLY }
@@ -28,7 +29,9 @@ sealed class Annot {
 
     data class Ink(
         override val id: Long, override val page: Int, override val color: Int,
-        val strokes: List<List<PointF>>, val width: Float, val opacity: Float
+        val strokes: List<List<PointF>>, val width: Float, val opacity: Float,
+        /** Optional per-point pen pressure (0..1), same shape as [strokes]. */
+        val pressures: List<List<Float>>? = null
     ) : Annot() {
         override fun bounds(): RectF {
             val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
@@ -97,6 +100,52 @@ sealed class Annot {
         override fun translated(dx: Float, dy: Float) =
             copy(rect = RectF(rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy))
     }
+
+    /** "Edit text": white cover over original text + replacement text. */
+    data class Replace(
+        override val id: Long, override val page: Int, override val color: Int,
+        val cover: RectF, val text: String, val fontSize: Float, val bold: Boolean
+    ) : Annot() {
+        override fun bounds() = RectF(cover)
+        override fun translated(dx: Float, dy: Float) =
+            copy(cover = RectF(cover.left + dx, cover.top + dy, cover.right + dx, cover.bottom + dy))
+    }
+
+    /** Area marked for permanent redaction (applied with "Apply redactions"). */
+    data class Redact(
+        override val id: Long, override val page: Int, override val color: Int,
+        val rect: RectF
+    ) : Annot() {
+        override fun bounds() = RectF(rect)
+        override fun translated(dx: Float, dy: Float) =
+            copy(rect = RectF(rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy))
+    }
+
+    /** Distance (2 points, open) or area (polygon, closed) measurement with a label. */
+    data class Measure(
+        override val id: Long, override val page: Int, override val color: Int,
+        val points: List<PointF>, val closed: Boolean, val label: String, val width: Float
+    ) : Annot() {
+        override fun bounds(): RectF {
+            val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+            points.forEach { r.union(it.x, it.y) }
+            r.inset(-14f, -14f); return r
+        }
+        override fun translated(dx: Float, dy: Float) = copy(points = points.map { PointF(it.x + dx, it.y + dy) })
+        fun lengthPts(): Float {
+            var l = 0f
+            for (i in 1 until points.size) l += kotlin.math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+            if (closed && points.size > 2) l += kotlin.math.hypot(points[0].x - points.last().x, points[0].y - points.last().y)
+            return l
+        }
+        fun areaPts(): Float {
+            var a = 0f
+            for (i in points.indices) { val p = points[i]; val q = points[(i + 1) % points.size]; a += p.x * q.y - q.x * p.y }
+            return kotlin.math.abs(a) / 2f
+        }
+        fun labelPoint(): PointF = if (closed) PointF(points.map { it.x }.average().toFloat(), points.map { it.y }.average().toFloat())
+            else PointF((points.first().x + points.last().x) / 2, (points.first().y + points.last().y) / 2)
+    }
 }
 
 /** Resize a box-type annotation to a new rect. */
@@ -105,10 +154,13 @@ fun Annot.withRect(r: RectF): Annot = when (this) {
     is Annot.Image -> copy(rect = r)
     is Annot.Stamp -> copy(rect = r)
     is Annot.Shape -> copy(start = PointF(r.left, r.top), end = PointF(r.right, r.bottom))
+    is Annot.Replace -> copy(cover = r)
+    is Annot.Redact -> copy(rect = r)
     else -> this
 }
 
 fun Annot.isResizable() = this is Annot.FreeText || this is Annot.Image || this is Annot.Stamp ||
+        this is Annot.Replace || this is Annot.Redact ||
         (this is Annot.Shape && (type == ShapeType.RECT || type == ShapeType.ELLIPSE))
 
 /** Annotation that already exists inside the PDF file (read with PdfBox). */
@@ -233,3 +285,21 @@ private fun mirror(c: Char) = when (c) {
     '(' -> ')'; ')' -> '('; '[' -> ']'; ']' -> '['; '{' -> '}'; '}' -> '{'; '<' -> '>'; '>' -> '<'
     else -> c
 }
+
+
+/** Measurement scale: real units per PDF point. Default: paper centimetres. */
+data class MeasureScale(val unitsPerPt: Float, val unit: String) {
+    fun length(pts: Float) = pts * unitsPerPt
+    fun area(pts2: Float) = pts2 * unitsPerPt * unitsPerPt
+    fun fmtLen(pts: Float) = fmt(length(pts)) + " " + unit
+    fun fmtArea(pts2: Float) = fmt(area(pts2)) + " " + unit + "\u00B2"
+    private fun fmt(v: Float) = when {
+        v >= 100 -> String.format(java.util.Locale.US, "%.1f", v)
+        v >= 1 -> String.format(java.util.Locale.US, "%.2f", v)
+        else -> String.format(java.util.Locale.US, "%.3f", v)
+    }
+    companion object { val DEFAULT = MeasureScale(2.54f / 72f, "cm") }
+}
+
+fun measureLabel(m: Annot.Measure, sc: MeasureScale): String =
+    if (m.closed) sc.fmtArea(m.areaPts()) + "  (" + sc.fmtLen(m.lengthPts()) + ")" else sc.fmtLen(m.lengthPts())

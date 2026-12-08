@@ -65,7 +65,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-enum class Category { VIEW, ANNOTATE, DRAW, SIGN }
+enum class Category { VIEW, ANNOTATE, DRAW, SIGN, TOOLS }
 
 sealed class Dlg {
     data object None : Dlg()
@@ -84,6 +84,18 @@ sealed class Dlg {
     data class Existing(val e: ExistingAnnot) : Dlg()
     data object ConfirmExit : Dlg()
     data object Help : Dlg()
+    data class EditText(val page: Int, val glyphs: List<Glyph>) : Dlg()
+    data object Ocr : Dlg()
+    data class Ai(val text: String?) : Dlg()
+    data object Compare : Dlg()
+    data object Marks : Dlg()
+    data object DigitalSign : Dlg()
+    data object Reflow : Dlg()
+    data object ExportAnnots : Dlg()
+    data object ExportImages : Dlg()
+    data object Calibrate : Dlg()
+    data object Profile : Dlg()
+    data object AutoScroll : Dlg()
 }
 
 class ViewerUi {
@@ -103,11 +115,21 @@ class ViewerUi {
     var pendingImageAt by mutableStateOf<Pair<Int, PointF>?>(null)
     var speaking by mutableStateOf(false)
     var styleVersion by mutableStateOf(0)
+    var polyPoints by mutableStateOf(0)
+    var autoScrolling by mutableStateOf(false)
+    var progress by mutableStateOf<Pair<Int, Int>?>(null)
+    var diffs by mutableStateOf<List<DiffItem>?>(null)
+    var cropOn by mutableStateOf(false)
+    var opened by mutableStateOf(false)
 }
 
 class ViewerActivity : AppCompatActivity() {
 
-    companion object { const val EXTRA_PATH = "path" }
+    companion object {
+        const val EXTRA_PATH = "path"
+        const val EXTRA_SEARCH = "search"
+        const val EXTRA_PAGE = "page"
+    }
 
     lateinit var session: DocSession
     lateinit var docView: PdfDocView
@@ -163,6 +185,12 @@ class ViewerActivity : AppCompatActivity() {
         docView.colorMode = try { ColorMode.valueOf(Prefs.colorMode) } catch (e: Exception) { ColorMode.NORMAL }
         docView.textProvider = { session.pageText(it) }
         docView.listener = listener
+        docView.penOnly = Prefs.penOnly
+        docView.quickDraw = Prefs.quickDraw
+        docView.rtlSpreads = Prefs.rtlSpreads
+        docView.coverAlone = Prefs.coverAlone
+        docView.quickPenStyle.color = Prefs.toolColor(Tool.PEN.name, AColor.parseColor("#1565C0"))
+        docView.quickPenStyle.width = Prefs.toolWidth(Tool.PEN.name, 2.2f)
         session.onEngine = { e, keep ->
             val restore = if (keep) -1 else (if (ui.page > 0) ui.page else (Prefs.recent(session.sourceUri.toString())?.page ?: 0))
             docView.setEngine(e, keep, restore.coerceAtMost(e.pageCount - 1))
@@ -173,10 +201,31 @@ class ViewerActivity : AppCompatActivity() {
 
         val uri = extractUri(intent)
         if (uri == null) { toast(R.string.error_open); finish(); return }
+        setContent { RimonTheme { ViewerScreen(this) } }
+        val needLock = Prefs.isLocked(uri.toString()) || (Prefs.appLock && !Lock.unlocked)
+        if (needLock) {
+            Lock.authenticate(this, getString(R.string.unlock_title)) { ok -> if (ok) openDoc(uri) else finish() }
+        } else openDoc(uri)
+    }
+
+    private fun openDoc(uri: Uri) {
+        ui.opened = true
         session.open(uri)
         session.recordRecentLater()
-
-        setContent { RimonTheme { ViewerScreen(this) } }
+        OpenDocs.register(this, uri.toString(), session.title)
+        val q = intent.getStringExtra(EXTRA_SEARCH)
+        val pg = intent.getIntExtra(EXTRA_PAGE, -1)
+        if (pg >= 0) ui.page = pg
+        lifecycleScope.launch {
+            snapshotFlowFirstEngine()
+            if (pg >= 0) docView.goToPage(pg, false)
+            if (!q.isNullOrBlank()) {
+                ui.searchQuery = q; ui.searchOpen = true
+                session.search(q) { first ->
+                    if (pg < 0 || first.page == pg) { docView.currentHit = first.page to first.rect; docView.goToPage(first.page, true, PointF(first.rect.centerX(), first.rect.centerY())) }
+                }
+            }
+        }
     }
 
     private fun DocSession.recordRecentLater() {
@@ -213,6 +262,7 @@ class ViewerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        OpenDocs.unregister(taskId)
         tts?.shutdown()
         docView.release()
         session.close()
@@ -230,6 +280,8 @@ class ViewerActivity : AppCompatActivity() {
         Tool.TEXT -> AColor.parseColor("#212121")
         Tool.NOTE -> AColor.parseColor("#FBC02D")
         Tool.PEN -> AColor.parseColor("#1565C0")
+        Tool.MEASURE_DIST, Tool.MEASURE_AREA -> AColor.parseColor("#1565C0")
+        Tool.EDIT_TEXT -> AColor.parseColor("#212121")
         else -> AColor.parseColor("#E53935")
     }
 
@@ -247,6 +299,7 @@ class ViewerActivity : AppCompatActivity() {
         docView.style.width = Prefs.toolWidth(nt.name, defaultWidth(nt))
         docView.style.opacity = 1f
         ui.styleVersion++
+        if (nt == Tool.MEASURE_DIST || nt == Tool.MEASURE_AREA) ui.styleOpen = true
         if (nt != Tool.SIGNATURE) ui.pendingSignature = null
         if (nt != Tool.STAMP) ui.pendingStamp = null
     }
@@ -297,15 +350,21 @@ class ViewerActivity : AppCompatActivity() {
         override fun onTextSelected(page: Int, glyphs: List<Glyph>, anchor: PointF) { ui.textSel = Triple(page, glyphs, anchor) }
         override fun onSelectionCleared() { ui.textSel = null }
         override fun requestPageText(page: Int) { session.requestText(page) }
+        override fun onEditTextLine(page: Int, glyphs: List<Glyph>) { ui.dlg = Dlg.EditText(page, glyphs) }
+        override fun onPolygonChanged(points: Int) { ui.polyPoints = points }
+        override fun onAutoScrollStopped() { ui.autoScrolling = false }
     }
 
     fun editAnnot(a: Annot) {
         when (a) {
             is Annot.FreeText -> ui.dlg = Dlg.TextInput(a.page, PointF(a.rect.left, a.rect.top), a)
             is Annot.Note -> ui.dlg = Dlg.NoteInput(a.page, a.at, a)
+            is Annot.Replace -> ui.dlg = Dlg.EditText(a.page, emptyList()).also { pendingReplaceEdit = a }
             else -> {}
         }
     }
+
+    var pendingReplaceEdit: Annot.Replace? = null
 
     fun measureTextHeight(text: String, size: Float, width: Float, bold: Boolean): Float {
         val tp = TextPaint().apply { textSize = size; typeface = if (bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT }
@@ -368,6 +427,190 @@ class ViewerActivity : AppCompatActivity() {
             session.addAnnot(Annot.Image(nextAnnotId(), page, 0, RectF(at.x - w / 2, at.y - h / 2, at.x + w / 2, at.y + h / 2), f.first.absolutePath, false))
             docView.annots = session.annots
         }
+    }
+
+    // ------------------------------------------------------------------
+    // v1.1 actions
+    // ------------------------------------------------------------------
+
+    fun toggleFileLock() {
+        val u = session.sourceUri?.toString() ?: return
+        val now = !Prefs.isLocked(u)
+        if (now && !Lock.available(this)) { toast(R.string.lock_unavailable); return }
+        Prefs.setLocked(u, now)
+        toast(if (now) R.string.file_locked else R.string.file_unlocked)
+    }
+
+    private val newTabLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+            }
+            openInNewTab(uri)
+        }
+    }
+    fun openNewTab() = newTabLauncher.launch(arrayOf("application/pdf"))
+    fun openInNewTab(uri: Uri) {
+        startActivity(Intent(this, ViewerActivity::class.java).setData(uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+    }
+
+    // ---- compare ----
+    private val compareLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { runCompare(it) } }
+    fun pickCompare() = compareLauncher.launch(arrayOf("application/pdf"))
+    private fun runCompare(uri: Uri) {
+        lifecycleScope.launch {
+            session.busy = getString(R.string.comparing)
+            try {
+                val other = File(cacheDir, "compare_${System.currentTimeMillis()}.pdf")
+                val mine = session.cur
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)!!.use { i -> FileOutputStream(other).use { i.copyTo(it) } }
+                    PdfTools.compare(mine, other) { d, n -> runOnUiThread { ui.progress = d to n } }
+                }
+                ui.diffs = res
+                docView.searchHits = res.filter { !it.added }.flatMap { d -> d.rects.map { d.page to it } }.groupBy({ it.first }, { it.second })
+                ui.dlg = Dlg.Compare
+            } catch (e: Exception) { toast(e.message ?: getString(R.string.error_generic)) }
+            ui.progress = null; session.busy = null
+        }
+    }
+
+    // ---- export annotations ----
+    private val exportTxtLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri -> uri?.let { writeExport(it, false) } }
+    private val exportDocxLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.wordprocessingml.document")) { uri -> uri?.let { writeExport(it, true) } }
+    fun exportAnnotations(docx: Boolean) {
+        val base = session.title.removeSuffix(".pdf").removeSuffix(".PDF") + "_annotations"
+        if (docx) exportDocxLauncher.launch("$base.docx") else exportTxtLauncher.launch("$base.txt")
+    }
+    private fun writeExport(uri: Uri, docx: Boolean) {
+        lifecycleScope.launch {
+            session.busy = getString(R.string.working)
+            try {
+                val entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { PdfTools.collectAnnotations(session.cur, session.annots) }
+                val pageWord = getString(R.string.page_n, 0).replace("0", "%d")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri, "wt")!!.use { out ->
+                        if (docx) {
+                            val blocks = ArrayList<Pair<String, Int>>()
+                            blocks.add(session.title to 1)
+                            entries.forEach { e ->
+                                blocks.add((String.format(pageWord, e.page + 1) + " · " + e.type) to 2)
+                                if (e.text.isNotBlank()) blocks.add("\u201C" + e.text + "\u201D" to 0)
+                                if (e.comment.isNotBlank()) blocks.add(e.comment to 0)
+                            }
+                            DocxWriter.write(out, blocks)
+                        } else {
+                            val sb = StringBuilder(session.title).append("\n\n")
+                            entries.forEach { e ->
+                                sb.append(String.format(pageWord, e.page + 1)).append(" · ").append(e.type).append('\n')
+                                if (e.text.isNotBlank()) sb.append("  \"").append(e.text).append("\"\n")
+                                if (e.comment.isNotBlank()) sb.append("  ").append(e.comment).append('\n')
+                                sb.append('\n')
+                            }
+                            out.write(sb.toString().toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }
+                toast(getString(R.string.exported_n, entries.size))
+            } catch (e: Exception) { toast(R.string.error_generic) }
+            session.busy = null
+        }
+    }
+
+    // ---- export pages as images ----
+    private var pendingImages: Triple<List<Int>, Boolean, Int>? = null
+    private val treeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val p = pendingImages; pendingImages = null
+        if (uri != null && p != null) lifecycleScope.launch {
+            session.busy = getString(R.string.working)
+            try {
+                val n = session.pagesToImages(uri, p.first, p.second, p.third) { d, t -> runOnUiThread { ui.progress = d to t } }
+                toast(getString(R.string.images_saved, n))
+            } catch (e: Exception) { toast(e.message ?: getString(R.string.error_generic)) }
+            ui.progress = null; session.busy = null
+        }
+    }
+    fun exportImages(pages: List<Int>, png: Boolean, dpi: Int) { pendingImages = Triple(pages, png, dpi); treeLauncher.launch(null) }
+
+    // ---- OCR ----
+    fun runOcr(pages: List<Int>, skipText: Boolean) {
+        var count = 0
+        session.fileOp(getString(R.string.ocr_running), false, { s, d ->
+            count = Ocr.run(this, s, d, pages, skipText) { k, t -> runOnUiThread { ui.progress = k to t } }
+        }) { ui.progress = null; toast(getString(R.string.ocr_done, count)) }
+    }
+
+    // ---- redaction ----
+    fun applyRedactions() = session.fileOp(getString(R.string.working), false, { s, d -> s.copyTo(d, true) })
+
+    // ---- digital signature ----
+    private var pendingSign: Triple<CharArray, String, String>? = null
+    private val signSaveLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val p = pendingSign; pendingSign = null
+        if (uri != null && p != null) lifecycleScope.launch {
+            session.busy = getString(R.string.signing)
+            try {
+                val f = session.flatten()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri, "wt")!!.use { DigitalSign.sign(f, it, p.first, p.second, p.third) }
+                }
+                toast(R.string.signed_ok)
+                openInNewTab(uri)
+            } catch (e: Exception) {
+                toast(if ((e.message ?: "").contains("password", true) || e is java.io.IOException) getString(R.string.wrong_password) else (e.message ?: getString(R.string.error_generic)))
+            }
+            session.busy = null
+        }
+    }
+    fun startSign(password: CharArray, reason: String, location: String) {
+        pendingSign = Triple(password, reason, location)
+        signSaveLauncher.launch(session.title.removeSuffix(".pdf").removeSuffix(".PDF") + "_signed.pdf")
+    }
+    private var pendingP12: CharArray? = null
+    private val p12Launcher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val pw = pendingP12; pendingP12 = null
+        if (uri != null && pw != null) {
+            try {
+                val name = contentResolver.openInputStream(uri)!!.use { DigitalSign.importP12(it, pw) }
+                Prefs.certName = name; toast(getString(R.string.cert_imported, name))
+            } catch (e: Exception) { toast(R.string.cert_import_failed) }
+        }
+    }
+    fun importP12(pw: CharArray) { pendingP12 = pw; p12Launcher.launch(arrayOf("application/x-pkcs12", "application/octet-stream", "*/*")) }
+
+    // ---- AI ----
+    fun shareUri(f: File): Uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+
+    suspend fun pageImageFile(page: Int): File = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val src = session.finalFile()
+        val out = File(cacheDir, "share/${session.title.removeSuffix(".pdf")}_p${page + 1}.jpg").apply { parentFile?.mkdirs() }
+        android.os.ParcelFileDescriptor.open(src, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            android.graphics.pdf.PdfRenderer(pfd).use { r ->
+                r.openPage(page).use { pg ->
+                    val sc = minOf(200f / 72f, 2600f / maxOf(pg.width, pg.height))
+                    val b = android.graphics.Bitmap.createBitmap((pg.width * sc).toInt(), (pg.height * sc).toInt(), android.graphics.Bitmap.Config.ARGB_8888)
+                    b.eraseColor(AColor.WHITE)
+                    pg.render(b, null, android.graphics.Matrix().apply { postScale(sc, sc) }, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    FileOutputStream(out).use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+                }
+            }
+        }
+        out
+    }
+
+    fun pasteAsNote(text: String) {
+        if (text.isBlank()) { toast(R.string.clipboard_empty); return }
+        val n = session.annots.count { it is Annot.Note && it.page == ui.page }
+        session.addAnnot(Annot.Note(nextAnnotId(), ui.page, AColor.parseColor("#7E57C2"), PointF(24f + n * 26f, 24f), text))
+        docView.annots = session.annots
+        toast(R.string.note_added)
+    }
+
+    fun clipboardText(): String {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        return cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
     }
 
     // ------------------------------------------------------------------
@@ -528,6 +771,7 @@ fun ViewerScreen(act: ViewerActivity) {
     LaunchedEffect(s.annots) { view.annots = s.annots }
     LaunchedEffect(s.existing) { view.existing = s.existing }
     LaunchedEffect(s.bookmarks) { view.bookmarkedPages = s.bookmarks }
+    LaunchedEffect(s.measureScale) { view.measureScale = s.measureScale }
     LaunchedEffect(s.searchResults) {
         view.searchHits = s.searchResults.groupBy({ it.page }, { it.rect })
     }
@@ -563,7 +807,9 @@ fun ViewerScreen(act: ViewerActivity) {
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = if (ui.barsVisible || ui.tool != Tool.NONE) 150.dp else 24.dp)
                     .clickable { ui.dlg = Dlg.GoTo }
             ) {
-                Text("${ui.page + 1} / ${s.pageCount}", color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                Text("${ui.page + 1} / ${s.pageCount}", color = Color.White, fontSize = 13.sp,
+                    style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
             }
         }
 
@@ -577,6 +823,7 @@ fun ViewerScreen(act: ViewerActivity) {
         // ---------------- selection popups ----------------
         ui.textSel?.let { sel -> TextSelectionPopup(act, sel.third) }
         ui.selected?.let { a -> AnnotPopup(act, a) }
+        ToolBanners(act)
 
         // ---------------- read aloud bar ----------------
         if (ui.speaking) {
@@ -623,15 +870,22 @@ fun TopBar(act: ViewerActivity) {
     val s = act.session; val ui = act.ui
     var menu by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f), shadowElevation = 4.dp) {
+      Column(Modifier.statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { if (s.dirty) ui.dlg = Dlg.ConfirmExit else act.finish() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
             }
             Column(Modifier.weight(1f)) {
-                Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (s.protectPassword != null || s.restricted) {
+                        Icon(Icons.Filled.Lock, null, Modifier.size(14.dp), tint = if (s.protectPassword != null) Rimon else MaterialTheme.colorScheme.outline)
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                }
                 if (s.pageCount > 0) Text(stringResource(R.string.page_of, ui.page + 1, s.pageCount), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = { s.undo() }, enabled = s.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.undo)) }
@@ -661,11 +915,106 @@ fun TopBar(act: ViewerActivity) {
                     item(Icons.Filled.Compress, R.string.compress) { ui.dlg = Dlg.Compress }
                     item(Icons.Filled.NoteAdd, R.string.append_pdf) { act.appendPdf() }
                     HorizontalDivider()
+                    item(Icons.Filled.AutoAwesome, R.string.ai_assistant) { ui.dlg = Dlg.Ai(null) }
+                    item(Icons.Filled.DocumentScanner, R.string.ocr) { ui.dlg = Dlg.Ocr }
+                    item(Icons.Filled.Verified, R.string.digital_signature) { ui.dlg = Dlg.DigitalSign }
+                    item(Icons.Filled.Difference, R.string.compare) { ui.dlg = Dlg.Compare }
+                    item(Icons.Filled.BrandingWatermark, R.string.marks) { ui.dlg = Dlg.Marks }
+                    item(Icons.Filled.ChromeReaderMode, R.string.reflow) { ui.dlg = Dlg.Reflow }
+                    item(Icons.Filled.PlayCircle, R.string.auto_scroll) { ui.dlg = Dlg.AutoScroll }
+                    item(Icons.Filled.Summarize, R.string.export_annots) { ui.dlg = Dlg.ExportAnnots }
+                    item(Icons.Filled.Collections, R.string.export_images) { ui.dlg = Dlg.ExportImages }
+                    item(if (Prefs.isLocked(s.sourceUri.toString())) Icons.Filled.LockOpen else Icons.Filled.Fingerprint,
+                        if (Prefs.isLocked(s.sourceUri.toString())) R.string.unlock_file else R.string.lock_file) { act.toggleFileLock() }
+                    HorizontalDivider()
                     item(Icons.Filled.Settings, R.string.view_settings) { ui.dlg = Dlg.Settings }
                     item(Icons.Filled.Info, R.string.doc_info) { ui.dlg = Dlg.Info }
-                    item(Icons.AutoMirrored.Filled.Help, R.string.help) { ui.dlg = Dlg.Help }
+                    item(Icons.Filled.QuestionMark, R.string.help) { ui.dlg = Dlg.Help }
                 }
             }
+        }
+        TabStrip(act)
+      }
+    }
+}
+
+@Composable
+fun TabStrip(act: ViewerActivity) {
+    val docs = OpenDocs.list
+    val myTask = act.taskId
+    LaunchedEffect(act.session.title) { OpenDocs.rename(myTask, act.session.title) }
+    if (docs.size < 2) return
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        docs.forEach { d ->
+            val me = d.taskId == myTask
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (me) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.padding(end = 6.dp).clickable(enabled = !me) { OpenDocs.switchTo(act, d.taskId) }
+            ) {
+                Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.PictureAsPdf, null, Modifier.size(15.dp), tint = Rimon)
+                    Spacer(Modifier.width(4.dp))
+                    Text(d.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp),
+                        fontWeight = if (me) FontWeight.Bold else FontWeight.Normal)
+                    IconButton(onClick = {
+                        if (me) { if (act.session.dirty) act.ui.dlg = Dlg.ConfirmExit else act.finishAndRemoveTask() }
+                        else d.ref.get()?.let { o -> if (!o.session.dirty) o.finishAndRemoveTask() else OpenDocs.switchTo(act, d.taskId) }
+                    }, modifier = Modifier.size(24.dp)) { Icon(Icons.Filled.Close, stringResource(R.string.close), Modifier.size(14.dp)) }
+                }
+            }
+        }
+        IconButton(onClick = { act.openNewTab() }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.Add, stringResource(R.string.new_tab)) }
+    }
+}
+
+@Composable
+fun ToolBanners(act: ViewerActivity) {
+    val ui = act.ui; val s = act.session; val v = act.docView
+    Box(Modifier.fillMaxSize().padding(bottom = 170.dp), contentAlignment = Alignment.BottomCenter) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (s.annots.any { it is Annot.Redact }) {
+                Banner(Icons.Filled.FormatColorFill, stringResource(R.string.redact_pending, s.annots.count { it is Annot.Redact })) {
+                    Button(onClick = { act.applyRedactions() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF212121))) { Text(stringResource(R.string.apply_redaction)) }
+                }
+            }
+            if (ui.polyPoints > 0) {
+                Banner(Icons.Filled.SquareFoot, stringResource(R.string.area_points, ui.polyPoints)) {
+                    IconButton(onClick = { v.undoPolygonPoint() }) { Icon(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.undo)) }
+                    TextButton(onClick = { v.cancelPolygon() }) { Text(stringResource(R.string.cancel)) }
+                    Button(enabled = ui.polyPoints >= 3, onClick = { v.finishPolygon() }) { Text(stringResource(R.string.done)) }
+                }
+            }
+            if (ui.autoScrolling) {
+                Banner(Icons.Filled.PlayCircle, stringResource(R.string.auto_scroll)) {
+                    var sp by remember { mutableStateOf(Prefs.autoScrollSpeed) }
+                    IconButton(onClick = { sp = (sp / 1.3f).coerceAtLeast(5f); Prefs.autoScrollSpeed = sp; v.setAutoScrollSpeed(sp) }) { Icon(Icons.Filled.Remove, null) }
+                    Text("${sp.roundToInt()}", fontSize = 13.sp)
+                    IconButton(onClick = { sp = (sp * 1.3f).coerceAtMost(600f); Prefs.autoScrollSpeed = sp; v.setAutoScrollSpeed(sp) }) { Icon(Icons.Filled.Add, null) }
+                    IconButton(onClick = { v.stopAutoScroll() }) { Icon(Icons.Filled.Stop, stringResource(R.string.stop)) }
+                }
+            }
+            val pr = ui.progress
+            if (pr != null && s.busy != null) {
+                Banner(Icons.Filled.HourglassTop, "${pr.first} / ${pr.second}") {
+                    LinearProgressIndicator(progress = { if (pr.second > 0) pr.first.toFloat() / pr.second else 0f }, modifier = Modifier.width(120.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Banner(icon: ImageVector, text: String, actions: @Composable RowScope.() -> Unit) {
+    Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 8.dp, tonalElevation = 2.dp, modifier = Modifier.padding(6.dp)) {
+        Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(text, fontSize = 13.sp, modifier = Modifier.padding(end = 6.dp))
+            actions()
         }
     }
 }
@@ -743,6 +1092,12 @@ fun toolsFor(c: Category): List<ToolDef> = when (c) {
         ToolDef(Tool.IMAGE, Icons.Filled.Image, R.string.t_image),
         ToolDef(Tool.TEXT, Icons.Filled.TextFields, R.string.t_text),
     )
+    Category.TOOLS -> listOf(
+        ToolDef(Tool.EDIT_TEXT, Icons.Filled.EditNote, R.string.t_edit_text),
+        ToolDef(Tool.REDACT, Icons.Filled.FormatColorFill, R.string.t_redact),
+        ToolDef(Tool.MEASURE_DIST, Icons.Filled.Straighten, R.string.t_measure),
+        ToolDef(Tool.MEASURE_AREA, Icons.Filled.SquareFoot, R.string.t_area),
+    )
     Category.VIEW -> emptyList()
 }
 
@@ -757,7 +1112,7 @@ fun BottomTools(act: ViewerActivity) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f), shadowElevation = 10.dp, shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)) {
         Column(Modifier.navigationBarsPadding()) {
             // style strip
-            AnimatedVisibility(visible = ui.styleOpen && ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER && ui.tool != Tool.SIGNATURE && ui.tool != Tool.IMAGE) {
+            AnimatedVisibility(visible = ui.styleOpen && ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER && ui.tool != Tool.SIGNATURE && ui.tool != Tool.IMAGE && ui.tool != Tool.REDACT && ui.tool != Tool.EDIT_TEXT) {
                 StyleStrip(act)
             }
             // tools row
@@ -777,7 +1132,7 @@ fun BottomTools(act: ViewerActivity) {
                     if (ui.category == Category.SIGN) {
                         ToolChip(Icons.Filled.Ballot, stringResource(R.string.fill_form), false) { ui.dlg = Dlg.Forms }
                     }
-                    if (ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER) {
+                    if (ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER && ui.tool != Tool.REDACT && ui.tool != Tool.EDIT_TEXT) {
                         Spacer(Modifier.width(4.dp))
                         val c = remember(ui.styleVersion) { act.docView.style.color }
                         Box(
@@ -802,6 +1157,9 @@ fun BottomTools(act: ViewerActivity) {
                 }
                 CatButton(Icons.Filled.Draw, stringResource(R.string.c_sign), ui.category == Category.SIGN) {
                     ui.category = Category.SIGN; if (ui.tool != Tool.NONE) act.selectTool(Tool.NONE)
+                }
+                CatButton(Icons.Filled.Handyman, stringResource(R.string.c_tools), ui.category == Category.TOOLS) {
+                    ui.category = Category.TOOLS; if (ui.tool != Tool.NONE) act.selectTool(Tool.NONE)
                 }
                 CatButton(Icons.Filled.GridView, stringResource(R.string.c_pages), false) { ui.dlg = Dlg.Pages }
             }
@@ -872,6 +1230,15 @@ fun StyleStrip(act: ViewerActivity) {
                 Text("${(op * 100).roundToInt()}%", fontSize = 12.sp, modifier = Modifier.width(36.dp))
             }
         }
+        if (ui.tool == Tool.MEASURE_DIST || ui.tool == Tool.MEASURE_AREA) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Icon(Icons.Filled.Straighten, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.scale_now, act.session.measureScale.fmtLen(72f)), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { ui.dlg = Dlg.Calibrate }) { Text(stringResource(R.string.set_scale)) }
+            }
+            Text(stringResource(if (ui.tool == Tool.MEASURE_AREA) R.string.area_hint else R.string.measure_hint), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (ui.tool == Tool.RECT || ui.tool == Tool.ELLIPSE) {
             var fill by remember(ui.tool) { mutableStateOf(st.fill != null) }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -898,6 +1265,7 @@ fun TextSelectionPopup(act: ViewerActivity, anchor: PointF) {
             PopupBtn(Icons.Filled.Waves, R.string.t_squiggly) { act.markupSelection(MarkupType.SQUIGGLY) }
             PopupBtn(Icons.Filled.Share, R.string.share) { act.shareText(act.selectionText()) }
             PopupBtn(Icons.Filled.RecordVoiceOver, R.string.speak) { act.speakText(act.selectionText()) }
+            PopupBtn(Icons.Filled.AutoAwesome, R.string.ai_short) { val t = act.selectionText(); act.docView.clearTextSelection(); act.ui.textSel = null; act.ui.dlg = Dlg.Ai(t) }
         }
     }
 }
@@ -920,8 +1288,8 @@ fun AnnotPopup(act: ViewerActivity, a: Annot) {
         Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 10.dp) {
             Column {
                 Row(Modifier.padding(4.dp)) {
-                    if (a is Annot.FreeText || a is Annot.Note) PopupBtn(Icons.Filled.Edit, R.string.edit) { act.editAnnot(a) }
-                    if (a !is Annot.Image) PopupBtn(Icons.Filled.Palette, R.string.color) { colors = !colors }
+                    if (a is Annot.FreeText || a is Annot.Note || a is Annot.Replace) PopupBtn(Icons.Filled.Edit, R.string.edit) { act.editAnnot(a) }
+                    if (a !is Annot.Image && a !is Annot.Redact) PopupBtn(Icons.Filled.Palette, R.string.color) { colors = !colors }
                     PopupBtn(Icons.Filled.Delete, R.string.delete) {
                         act.session.removeAnnot(a); act.docView.annots = act.session.annots; act.docView.selectAnnot(null)
                     }
@@ -937,6 +1305,8 @@ fun AnnotPopup(act: ViewerActivity, a: Annot) {
                                         is Annot.Shape -> a.copy(color = c); is Annot.FreeText -> a.copy(color = c)
                                         is Annot.Note -> a.copy(color = c); is Annot.Stamp -> a.copy(color = c)
                                         is Annot.Image -> a
+                                        is Annot.Replace -> a.copy(color = c); is Annot.Measure -> a.copy(color = c)
+                                        is Annot.Redact -> a
                                     }
                                     act.session.replaceAnnot(a, n); act.docView.annots = act.session.annots; act.ui.selected = n
                                 })

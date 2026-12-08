@@ -43,6 +43,9 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     var searching by mutableStateOf(false)
     var protectPassword by mutableStateOf<String?>(null)   // password applied on save
     var bookmarks by mutableStateOf(setOf<Int>())
+    /** File has owner restrictions (print/copy/edit locks) that will be removed on save. */
+    var restricted by mutableStateOf(false)
+    var measureScale by mutableStateOf(MeasureScale.DEFAULT)
 
     var sourceUri: Uri? = null
         private set
@@ -55,7 +58,8 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     private var version = 0
     var cur: File = File(workDir, "v0.pdf")
         private set
-    private var originalFile: File? = null
+    var originalFile: File? = null
+        private set
 
     private sealed class Entry {
         class Overlay(val before: List<Annot>, val after: List<Annot>) : Entry()
@@ -74,6 +78,7 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         sourceUri = uri
         title = displayName(uri)
         bookmarks = Prefs.bookmarks(uri.toString())
+        Prefs.measureScale(uri.toString())?.let { measureScale = MeasureScale(it.first, it.second) }
         scope.launch {
             loading = true
             try {
@@ -81,7 +86,19 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
                     ctx.contentResolver.openInputStream(uri)!!.use { inp -> FileOutputStream(cur).use { inp.copyTo(it) } }
                 }
                 originalFile = cur
-                openEngine(cur, keep = false)
+                val sec = withContext(Dispatchers.IO) { PdfTools.security(cur) }
+                when (sec) {
+                    Security.PASSWORD -> needPassword = true
+                    Security.RESTRICTED -> {
+                        // owner-restricted only: open a working copy without the restrictions
+                        restricted = true
+                        val dst = nextFile()
+                        withContext(Dispatchers.IO) { PdfTools.stripSecurity(cur, dst) }
+                        cur = dst
+                        openEngine(cur, keep = false)
+                    }
+                    Security.NONE -> openEngine(cur, keep = false)
+                }
             } catch (e: SecurityException) {
                 needPassword = true
             } catch (e: Throwable) {
@@ -205,6 +222,18 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     // File operations (with undo)
     // ======================================================================
 
+    /** Writes overlay annotations (and burns in pending redactions) from [src] into a new version. */
+    private fun writeOverlay(src: File, list: List<Annot>): File {
+        var cur0 = src
+        val normal = list.filter { it !is Annot.Redact }
+        val redacts = list.filterIsInstance<Annot.Redact>()
+        if (normal.isNotEmpty()) { val t = nextFile(); PdfOps.applyAnnots(cur0, t, normal); cur0 = t }
+        if (redacts.isNotEmpty()) { val t = nextFile(); PdfTools.applyRedactions(cur0, t, redacts); cur0 = t }
+        return cur0
+    }
+
+    val hasPendingRedactions get() = annots.any { it is Annot.Redact }
+
     /** Runs an operation producing a new file version. Pending overlay annotations are written first. */
     fun fileOp(label: String, pagesChanged: Boolean, block: (src: File, dst: File) -> Unit, after: (() -> Unit)? = null) {
         scope.launch {
@@ -212,10 +241,7 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
             val beforeFile = cur; val beforeAnnots = annots
             try {
                 val dst = withContext(Dispatchers.IO) {
-                    var src = beforeFile
-                    if (beforeAnnots.isNotEmpty()) {
-                        val tmp = nextFile(); PdfOps.applyAnnots(src, tmp, beforeAnnots); src = tmp
-                    }
+                    val src = if (beforeAnnots.isNotEmpty()) writeOverlay(beforeFile, beforeAnnots) else beforeFile
                     val d = nextFile(); block(src, d); d
                 }
                 cur = dst; annots = emptyList()
@@ -234,7 +260,7 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     suspend fun flatten(): File {
         if (annots.isEmpty()) return cur
         val beforeFile = cur; val beforeAnnots = annots
-        val dst = withContext(Dispatchers.IO) { nextFile().also { PdfOps.applyAnnots(beforeFile, it, beforeAnnots) } }
+        val dst = withContext(Dispatchers.IO) { writeOverlay(beforeFile, beforeAnnots) }
         cur = dst; annots = emptyList()
         pushUndo(Entry.FileChange(beforeFile, beforeAnnots, dst, emptyList(), false))
         openEngine(dst, keep = true)
@@ -255,7 +281,7 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     suspend fun finalFile(): File {
         val f = flatten()
         val pw = protectPassword
-        if (pw.isNullOrEmpty()) return f
+        if (pw.isNullOrEmpty()) return f   // restrictions were already removed from the working copy
         return withContext(Dispatchers.IO) { File(workDir, "protected.pdf").also { PdfOps.protect(f, it, pw, pw) } }
     }
 
@@ -402,6 +428,70 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         val u = sourceUri?.toString() ?: return
         bookmarks = if (bookmarks.contains(page)) bookmarks - page else bookmarks + page
         Prefs.setBookmarks(u, bookmarks)
+    }
+
+    fun setScale(sc: MeasureScale) {
+        measureScale = sc
+        annots = annots.map { if (it is Annot.Measure) it.copy(label = measureLabel(it, sc)) else it }
+        sourceUri?.let { Prefs.setMeasureScale(it.toString(), sc.unitsPerPt, sc.unit) }
+    }
+
+    /** Uniform content box (fractions) from sampled pages, for "crop margins". */
+    suspend fun computeCropFrac(): RectF? {
+        val e = engine ?: return null
+        val n = e.pageCount
+        val sample = if (n <= 12) (0 until n).toList() else (0 until 12).map { it * (n - 1) / 11 }.distinct()
+        var l = 1f; var t = 1f; var r = 0f; var b = 0f; var any = false
+        for (i in sample) {
+            val bmp = try { withContext(e.dispatcher) { e.renderThumb(i, 220) } } catch (x: Throwable) { null } ?: continue
+            val w = bmp.width; val h = bmp.height
+            val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
+            var minX = w; var minY = h; var maxX = -1; var maxY = -1
+            for (y in 0 until h) for (x in 0 until w) {
+                val c = px[y * w + x]
+                val lum = (android.graphics.Color.red(c) * 3 + android.graphics.Color.green(c) * 6 + android.graphics.Color.blue(c)) / 10
+                if (lum < 235) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y }
+            }
+            if (maxX < 0) continue
+            any = true
+            l = minOf(l, minX.toFloat() / w); t = minOf(t, minY.toFloat() / h)
+            r = maxOf(r, (maxX + 1f) / w); b = maxOf(b, (maxY + 1f) / h)
+        }
+        if (!any) return null
+        val pad = 0.015f
+        val f = RectF((l - pad).coerceAtLeast(0f), (t - pad).coerceAtLeast(0f), (r + pad).coerceAtMost(1f), (b + pad).coerceAtMost(1f))
+        return if (f.width() > 0.97f && f.height() > 0.97f) null else f
+    }
+
+    /** Renders pages to PNG/JPEG files inside a folder chosen by the user (SAF tree). */
+    suspend fun pagesToImages(tree: Uri, pages: List<Int>, png: Boolean, dpi: Int, progress: (Int, Int) -> Unit): Int {
+        val f = finalFile()
+        val base = title.removeSuffix(".pdf").removeSuffix(".PDF")
+        return withContext(Dispatchers.IO) {
+            var ok = 0
+            val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
+            android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                android.graphics.pdf.PdfRenderer(pfd).use { r ->
+                    pages.forEachIndexed { k, pi ->
+                        progress(k, pages.size)
+                        r.openPage(pi).use { pg ->
+                            val sc = minOf(dpi / 72f, 6000f / maxOf(pg.width, pg.height))
+                            val bmp = Bitmap.createBitmap((pg.width * sc).toInt(), (pg.height * sc).toInt(), Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            pg.render(bmp, null, android.graphics.Matrix().apply { postScale(sc, sc) }, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            val name = "${base}_p${pi + 1}" + if (png) ".png" else ".jpg"
+                            val uri = android.provider.DocumentsContract.createDocument(ctx.contentResolver, parent, if (png) "image/png" else "image/jpeg", name)
+                            if (uri != null) {
+                                ctx.contentResolver.openOutputStream(uri)?.use { o -> bmp.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 92, o) }
+                                ok++
+                            }
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+            ok
+        }
     }
 
     fun close() {

@@ -15,7 +15,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.OverScroller
 import kotlin.math.*
 
-enum class ViewMode { VERTICAL, HORIZONTAL }
+enum class ViewMode { VERTICAL, HORIZONTAL, DOUBLE }
 enum class ColorMode { NORMAL, NIGHT, SEPIA }
 
 class ToolStyle(
@@ -40,6 +40,9 @@ interface DocViewListener {
     fun onTextSelected(page: Int, glyphs: List<Glyph>, anchor: PointF) {}
     fun onSelectionCleared() {}
     fun requestPageText(page: Int) {}
+    fun onEditTextLine(page: Int, glyphs: List<Glyph>) {}
+    fun onPolygonChanged(points: Int) {}
+    fun onAutoScrollStopped() {}
 }
 
 @SuppressLint("ViewConstructor")
@@ -50,7 +53,11 @@ class PdfDocView(context: Context) : View(context) {
     var engine: RenderEngine? = null
         private set
     var tool: Tool = Tool.NONE
-        set(v) { field = v; clearTextSelection(); if (v != Tool.NONE && v != Tool.SELECT) selectAnnot(null); invalidate() }
+        set(v) {
+            field = v; clearTextSelection(); if (v != Tool.NONE && v != Tool.SELECT) selectAnnot(null)
+            if (v != Tool.MEASURE_AREA) cancelPolygon()
+            invalidate()
+        }
     val style = ToolStyle()
     var annots: List<Annot> = emptyList()
         set(v) { field = v; if (selectedId != null && v.none { it.id == selectedId }) selectAnnot(null); invalidate() }
@@ -70,6 +77,21 @@ class PdfDocView(context: Context) : View(context) {
             if (field == v) return
             val p = currentPage; field = v; zoom = 1f; relayout(); clearDetail(); goToPage(p, false)
         }
+    /** With an S Pen in use, fingers only scroll/zoom while a drawing tool is active. */
+    var penOnly = true
+    /** S Pen draws immediately even when no tool is selected. */
+    var quickDraw = true
+    val quickPenStyle = ToolStyle(color = Color.parseColor("#1565C0"), width = 2.2f)
+    var measureScale = MeasureScale.DEFAULT
+        set(v) { field = v; invalidate() }
+    /** Two-page spreads ordered right-to-left (Hebrew books). */
+    var rtlSpreads = true
+        set(v) { field = v; if (viewMode == ViewMode.DOUBLE) { val p = currentPage; relayout(); goToPage(p, false) } }
+    var coverAlone = true
+        set(v) { field = v; if (viewMode == ViewMode.DOUBLE) { val p = currentPage; relayout(); goToPage(p, false) } }
+    /** Uniform crop as page fractions (left, top, right, bottom), or null for full pages. */
+    var cropFrac: RectF? = null
+        set(v) { field = v; val p = currentPage; relayout(); cache.evictAll(); clearDetail(); goToPage(p, false); invalidate() }
     var darkBackground = false
         set(v) { field = v; invalidate() }
 
@@ -207,32 +229,65 @@ class PdfDocView(context: Context) : View(context) {
         relayout(); cache.evictAll(); clearDetail(); goToPage(p0, false)
     }
 
+    private var crops = arrayOf<RectF>()
+
+    /** Visible part of page i in PDF points (crop box). */
+    private fun crop(i: Int): RectF = crops.getOrNull(i) ?: engine?.pageSizes?.getOrNull(i)?.let { RectF(0f, 0f, it.width, it.height) } ?: RectF(0f, 0f, 1f, 1f)
+
     private fun relayout() {
         val e = engine ?: return
         val vw = width.toFloat(); val vh = height.toFloat()
         if (vw <= 0 || vh <= 0) return
         val m = 8 * dp; val gap = 10 * dp
         val n = e.pageCount
+        val cf = cropFrac
+        crops = Array(n) { i ->
+            val sz = e.pageSizes[i]
+            if (cf == null) RectF(0f, 0f, sz.width, sz.height)
+            else RectF(cf.left * sz.width, cf.top * sz.height, cf.right * sz.width, cf.bottom * sz.height)
+        }
         pageRects = Array(n) { RectF() }
-        if (viewMode == ViewMode.VERTICAL) {
-            val maxW = vw - 2 * m
-            var y = m
-            for (i in 0 until n) {
-                val s = e.pageSizes[i]
-                val w = maxW; val h = w * s.height / s.width
-                pageRects[i].set(m, y, m + w, y + h)
-                y += h + gap
+        when (viewMode) {
+            ViewMode.VERTICAL -> {
+                val maxW = vw - 2 * m
+                var y = m
+                for (i in 0 until n) {
+                    val c = crops[i]
+                    val w = maxW; val h = w * c.height() / c.width()
+                    pageRects[i].set(m, y, m + w, y + h)
+                    y += h + gap
+                }
+                docW = vw; docH = max(vh, y - gap + m)
             }
-            docW = vw; docH = max(vh, y - gap + m)
-        } else {
-            for (i in 0 until n) {
-                val s = e.pageSizes[i]
-                val sc = min((vw - 2 * m) / s.width, (vh - 2 * m) / s.height)
-                val w = s.width * sc; val h = s.height * sc
-                val l = i * vw + (vw - w) / 2; val t = (vh - h) / 2
-                pageRects[i].set(l, t, l + w, t + h)
+            ViewMode.DOUBLE -> {
+                val colW = (vw - 3 * m) / 2
+                var y = m; var i = 0
+                while (i < n) {
+                    val pair = if (i == 0 && coverAlone) listOf(0) else listOfNotNull(i, if (i + 1 < n) i + 1 else null)
+                    val hs = pair.map { colW * crops[it].height() / crops[it].width() }
+                    val rowH = hs.max()
+                    if (pair.size == 1) {
+                        val l = (vw - colW) / 2
+                        pageRects[pair[0]].set(l, y + (rowH - hs[0]) / 2, l + colW, y + (rowH + hs[0]) / 2)
+                    } else {
+                        val leftK = if (rtlSpreads) 1 else 0; val rightK = 1 - leftK
+                        pageRects[pair[leftK]].set(m, y + (rowH - hs[leftK]) / 2, m + colW, y + (rowH + hs[leftK]) / 2)
+                        pageRects[pair[rightK]].set(2 * m + colW, y + (rowH - hs[rightK]) / 2, 2 * m + 2 * colW, y + (rowH + hs[rightK]) / 2)
+                    }
+                    y += rowH + gap; i += pair.size
+                }
+                docW = vw; docH = max(vh, y - gap + m)
             }
-            docW = n * vw; docH = vh
+            ViewMode.HORIZONTAL -> {
+                for (i in 0 until n) {
+                    val c = crops[i]
+                    val sc = min((vw - 2 * m) / c.width(), (vh - 2 * m) / c.height())
+                    val w = c.width() * sc; val h = c.height() * sc
+                    val l = i * vw + (vw - w) / 2; val t = (vh - h) / 2
+                    pageRects[i].set(l, t, l + w, t + h)
+                }
+                docW = n * vw; docH = vh
+            }
         }
         clampScroll()
     }
@@ -256,8 +311,8 @@ class PdfDocView(context: Context) : View(context) {
 
     /** px per PDF point on screen for page i. */
     private fun ptScale(i: Int): Float {
-        val e = engine ?: return 1f
-        return pageRects[i].width() / e.pageSizes[i].width * zoom
+        if (engine == null) return 1f
+        return pageRects[i].width() / crop(i).width() * zoom
     }
 
     fun screenToPage(x: Float, y: Float, strict: Boolean = false): Pair<Int, PointF>? {
@@ -266,28 +321,36 @@ class PdfDocView(context: Context) : View(context) {
         for (i in visibleRange()) {
             pageScreenRect(i, r)
             if (r.contains(x, y)) { best = i; bestD = 0f; break }
-            val d = if (viewMode == ViewMode.VERTICAL) min(abs(y - r.top), abs(y - r.bottom)) else min(abs(x - r.left), abs(x - r.right))
+            val d = if (viewMode != ViewMode.HORIZONTAL) min(abs(y - r.top), abs(y - r.bottom)) + (if (r.left > x || r.right < x) min(abs(x - r.left), abs(x - r.right)) else 0f)
+                else min(abs(x - r.left), abs(x - r.right))
             if (d < bestD) { bestD = d; best = i }
         }
         if (best < 0 || (strict && bestD > 0f)) return null
         pageScreenRect(best, r)
-        val s = ptScale(best)
-        return best to PointF((x - r.left) / s, (y - r.top) / s)
+        val s = ptScale(best); val cp = crop(best)
+        return best to PointF((x - r.left) / s + cp.left, (y - r.top) / s + cp.top)
     }
 
     private fun pointInPage(page: Int, x: Float, y: Float): PointF {
-        val r = pageScreenRect(page); val s = ptScale(page)
-        val sz = engine!!.pageSizes[page]
-        return PointF(((x - r.left) / s).coerceIn(0f, sz.width), ((y - r.top) / s).coerceIn(0f, sz.height))
+        val r = pageScreenRect(page); val s = ptScale(page); val cp = crop(page)
+        return PointF(((x - r.left) / s + cp.left).coerceIn(cp.left, cp.right), ((y - r.top) / s + cp.top).coerceIn(cp.top, cp.bottom))
     }
 
     fun pageToScreen(page: Int, pt: PointF): PointF {
-        val r = pageScreenRect(page); val s = ptScale(page)
-        return PointF(r.left + pt.x * s, r.top + pt.y * s)
+        val r = pageScreenRect(page); val s = ptScale(page); val cp = crop(page)
+        return PointF(r.left + (pt.x - cp.left) * s, r.top + (pt.y - cp.top) * s)
     }
 
     private fun visibleRange(): IntRange {
         if (pageRects.isEmpty()) return IntRange.EMPTY
+        if (viewMode == ViewMode.DOUBLE) {
+            val r = RectF(); var a = -1; var b = -1
+            for (i in pageRects.indices) {
+                pageScreenRect(i, r)
+                if (r.bottom >= 0 && r.top <= height) { if (a < 0) a = i; b = i } else if (a >= 0 && r.top > height) break
+            }
+            return if (a < 0) IntRange.EMPTY else a..b
+        }
         val r = RectF(); var first = -1; var last = -1
         // binary search for first visible
         var lo = 0; var hi = pageRects.size - 1
@@ -320,10 +383,11 @@ class PdfDocView(context: Context) : View(context) {
         val r = pageRects[i]
         scroller.forceFinished(true)
         var tx: Float; var ty: Float
-        if (viewMode == ViewMode.VERTICAL) {
+        val cp = crop(i)
+        if (viewMode != ViewMode.HORIZONTAL) {
             tx = sx
-            ty = r.top * zoom - 8 * dp + (offsetPt?.let { it.y * ptScale(i) - height / 3f } ?: 0f)
-            if (offsetPt != null) tx = r.left * zoom + offsetPt.x * ptScale(i) - width / 2f
+            ty = r.top * zoom - 8 * dp + (offsetPt?.let { (it.y - cp.top) * ptScale(i) - height / 3f } ?: 0f)
+            if (offsetPt != null) tx = r.left * zoom + (offsetPt.x - cp.left) * ptScale(i) - width / 2f
         } else {
             tx = i * width * zoom; ty = sy
         }
@@ -383,7 +447,7 @@ class PdfDocView(context: Context) : View(context) {
         val r = RectF(); var best = currentPage; var bestA = -1f
         for (i in visibleRange()) {
             pageScreenRect(i, r)
-            val vis = if (viewMode == ViewMode.VERTICAL) min(r.bottom, height.toFloat()) - max(r.top, 0f)
+            val vis = if (viewMode != ViewMode.HORIZONTAL) min(r.bottom, height.toFloat()) - max(r.top, 0f)
             else min(r.right, width.toFloat()) - max(r.left, 0f)
             if (vis > bestA) { bestA = vis; best = i }
         }
@@ -404,8 +468,11 @@ class PdfDocView(context: Context) : View(context) {
         pending.add(i)
         val w = pageRects[i].width().toInt(); val h = pageRects[i].height().toInt()
         val g = gen
+        val cp = crop(i); val sz = e.pageSizes[i]
+        val full = cp.left <= 0f && cp.top <= 0f && cp.right >= sz.width && cp.bottom >= sz.height
+        val sc = w / cp.width()
         e.submit {
-            val b = e.renderPage(i, w, h)
+            val b = if (full) e.renderPage(i, w, h) else e.renderRegion(i, w, h, sc, cp.left * sc, cp.top * sc)
             main.post {
                 pending.remove(i)
                 if (g == gen && b != null && engine === e) { cache.put(i, b); stale.remove(i); invalidate() }
@@ -423,7 +490,8 @@ class PdfDocView(context: Context) : View(context) {
             val vis = RectF(max(r.left, 0f), max(r.top, 0f), min(r.right, width.toFloat()), min(r.bottom, height.toFloat()))
             if (vis.width() < 2 || vis.height() < 2) continue
             val s = ptScale(i)
-            val offXpx = vis.left - r.left; val offYpx = vis.top - r.top
+            val cp = crop(i)
+            val offXpx = vis.left - r.left + cp.left * s; val offYpx = vis.top - r.top + cp.top * s
             val w = vis.width().toInt(); val h = vis.height().toInt()
             // base coords of the tile
             val base = RectF((vis.left - offX() + sx) / zoom, (vis.top - offY() + sy) / zoom,
@@ -502,8 +570,9 @@ class PdfDocView(context: Context) : View(context) {
     // ---------------- overlay ----------------
 
     private fun drawOverlay(c: Canvas, page: Int, r: RectF) {
-        val s = ptScale(page)
-        c.save(); c.translate(r.left, r.top); c.scale(s, s)
+        val s = ptScale(page); val cp = crop(page)
+        c.save(); c.translate(r.left, r.top); c.scale(s, s); c.translate(-cp.left, -cp.top)
+        if (cropFrac != null) c.clipRect(cp)
         // search hits
         searchHits[page]?.forEach { c.drawRect(it, hitPaint) }
         currentHit?.let { if (it.first == page) c.drawRect(it.second, curHitPaint) }
@@ -511,6 +580,10 @@ class PdfDocView(context: Context) : View(context) {
         for (a in drawList()) if (a.page == page) AnnotPainter.draw(c, a, p, textPaint, imageCache)
         // in-progress
         if (page == drawPage) drawInProgress(c)
+        if (page == pendingPolyPage && pendingPoly.isNotEmpty()) {
+            val m = Annot.Measure(0, page, style.color, pendingPoly.toList(), false, "", 1.2f)
+            AnnotPainter.drawMeasure(c, m.copy(label = if (pendingPoly.size > 1) measureScale.fmtLen(m.lengthPts()) else ""), p)
+        }
         // text selection
         if (page == selPage && selA >= 0) {
             textProvider(page)?.let { t -> t.lineRects(t.glyphRange(selA, selB)).forEach { c.drawRect(it, selPaint) } }
@@ -529,26 +602,38 @@ class PdfDocView(context: Context) : View(context) {
     }
 
     private fun drawInProgress(c: Canvas) {
-        when (tool) {
+        when (gTool) {
             Tool.PEN, Tool.HIGHLIGHTER -> {
                 if (curStroke.size > 1) {
-                    p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND
-                    p.color = style.color; p.strokeWidth = style.width
-                    p.alpha = ((if (tool == Tool.HIGHLIGHTER) 0.4f else style.opacity) * 255).toInt()
-                    c.drawPath(AnnotPainter.smoothPath(curStroke), p); p.alpha = 255
+                    val hl = gTool == Tool.HIGHLIGHTER
+                    val press = if (gStylus && !hl && curPress.size == curStroke.size) listOf(curPress.toList()) else null
+                    AnnotPainter.draw(c, Annot.Ink(0, drawPage, gStyle.color, listOf(curStroke.toList()),
+                        if (hl) max(gStyle.width, 10f) else gStyle.width, if (hl) 0.4f else gStyle.opacity, press), p, textPaint, imageCache)
+                }
+            }
+            Tool.REDACT -> {
+                val a0 = dragStart; val a1 = dragEnd
+                if (a0 != null && a1 != null) AnnotPainter.draw(c, Annot.Redact(0, drawPage, Color.BLACK,
+                    RectF(min(a0.x, a1.x), min(a0.y, a1.y), max(a0.x, a1.x), max(a0.y, a1.y))), p, textPaint, imageCache)
+            }
+            Tool.MEASURE_DIST -> {
+                val a0 = dragStart; val a1 = dragEnd
+                if (a0 != null && a1 != null) {
+                    val m = Annot.Measure(0, drawPage, gStyle.color, listOf(a0, a1), false, "", 1.2f)
+                    AnnotPainter.drawMeasure(c, m.copy(label = measureLabel(m, measureScale)), p)
                 }
             }
             Tool.RECT, Tool.ELLIPSE, Tool.LINE, Tool.ARROW -> {
                 val a0 = dragStart; val a1 = dragEnd
                 if (a0 != null && a1 != null) {
-                    val st = when (tool) { Tool.RECT -> ShapeType.RECT; Tool.ELLIPSE -> ShapeType.ELLIPSE; Tool.LINE -> ShapeType.LINE; else -> ShapeType.ARROW }
-                    AnnotPainter.draw(c, Annot.Shape(0, drawPage, style.color, st, a0, a1, style.width, style.fill, style.opacity), p, textPaint, imageCache)
+                    val st = when (gTool) { Tool.RECT -> ShapeType.RECT; Tool.ELLIPSE -> ShapeType.ELLIPSE; Tool.LINE -> ShapeType.LINE; else -> ShapeType.ARROW }
+                    AnnotPainter.draw(c, Annot.Shape(0, drawPage, gStyle.color, st, a0, a1, gStyle.width, gStyle.fill, gStyle.opacity), p, textPaint, imageCache)
                 }
             }
             Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY -> {
                 val a0 = dragStart; val a1 = dragEnd
                 if (selA < 0 && a0 != null && a1 != null) {
-                    p.style = Paint.Style.FILL; p.color = style.color; p.alpha = 90
+                    p.style = Paint.Style.FILL; p.color = gStyle.color; p.alpha = 90
                     c.drawRect(min(a0.x, a1.x), min(a0.y, a1.y), max(a0.x, a1.x), max(a0.y, a1.y), p); p.alpha = 255
                 }
             }
@@ -563,7 +648,7 @@ class PdfDocView(context: Context) : View(context) {
     }
 
     private fun drawFastScroller(c: Canvas) {
-        if (viewMode != ViewMode.VERTICAL || pageCount < 3) return
+        if (viewMode == ViewMode.HORIZONTAL || pageCount < 3) return
         val (_, my) = maxScroll(); if (my <= 0) return
         val now = System.currentTimeMillis()
         val visible = fastDragging || now - lastScrollTime < 1500
@@ -603,6 +688,13 @@ class PdfDocView(context: Context) : View(context) {
     private var fastDragging = false
     private var lastScrollTime = 0L
     private var toolGesture = false
+    private var stylusSeen = false
+    private var gTool = Tool.NONE
+    private var gStyle = style
+    private var gStylus = false
+    private var curPress = ArrayList<Float>()
+    private val pendingPoly = ArrayList<PointF>()
+    private var pendingPolyPage = -1
 
     private fun eraserRadiusPt() = 10 * dp / max(0.01f, ptScale(max(0, drawPage)))
 
@@ -617,14 +709,28 @@ class PdfDocView(context: Context) : View(context) {
 
     private fun isDrawingTool(t: Tool) = t in setOf(
         Tool.TEXT_SELECT, Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY,
-        Tool.PEN, Tool.HIGHLIGHTER, Tool.ERASER, Tool.RECT, Tool.ELLIPSE, Tool.LINE, Tool.ARROW
+        Tool.PEN, Tool.HIGHLIGHTER, Tool.ERASER, Tool.RECT, Tool.ELLIPSE, Tool.LINE, Tool.ARROW,
+        Tool.REDACT, Tool.MEASURE_DIST
     )
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (engine == null) return true
         val action = e.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) { multiTouch = false; lastScrollTime = System.currentTimeMillis() }
+        if (action == MotionEvent.ACTION_DOWN) {
+            multiTouch = false; lastScrollTime = System.currentTimeMillis(); stopAutoScroll()
+            val tt = e.getToolType(0)
+            gStylus = tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER
+            if (gStylus) stylusSeen = true
+            val btn = (e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+            gStyle = style
+            gTool = when {
+                gStylus && (btn || tt == MotionEvent.TOOL_TYPE_ERASER) -> Tool.ERASER
+                gStylus && tool == Tool.NONE && quickDraw && selectedId == null -> { gStyle = quickPenStyle; Tool.PEN }
+                !gStylus && penOnly && stylusSeen && isDrawingTool(tool) -> Tool.NONE
+                else -> tool
+            }
+        }
         if (e.pointerCount > 1 && !multiTouch) {
             multiTouch = true
             if (toolGesture) cancelToolGesture()
@@ -636,11 +742,11 @@ class PdfDocView(context: Context) : View(context) {
         if (handleFastScroller(e)) return true
 
         // move / resize selected annotation
-        if (!multiTouch && handleAnnotDrag(e)) return true
+        if (!multiTouch && gTool == tool && handleAnnotDrag(e)) return true
 
         scaleDetector.onTouchEvent(e)
         // drawing tools (single finger); two fingers pan/zoom
-        if (isDrawingTool(tool)) {
+        if (isDrawingTool(gTool)) {
             if (!multiTouch) handleToolTouch(e)
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) scheduleIdle()
             return true
@@ -654,7 +760,7 @@ class PdfDocView(context: Context) : View(context) {
     }
 
     private fun handleFastScroller(e: MotionEvent): Boolean {
-        if (viewMode != ViewMode.VERTICAL || pageCount < 3 || multiTouch) { fastDragging = false; return false }
+        if (viewMode == ViewMode.HORIZONTAL || pageCount < 3 || multiTouch) { fastDragging = false; return false }
         val (_, my) = maxScroll(); if (my <= 0) return false
         val h = 44 * dp
         when (e.actionMasked) {
@@ -737,21 +843,22 @@ class PdfDocView(context: Context) : View(context) {
                 drawPage = hit.first
                 val pt = hit.second
                 curStroke = arrayListOf(pt); dragStart = pt; dragEnd = pt
+                curPress = arrayListOf(e.pressure)
                 erasedExisting.clear()
-                if (tool in setOf(Tool.TEXT_SELECT, Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY)) {
+                if (gTool in setOf(Tool.TEXT_SELECT, Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY)) {
                     val t = textProvider(drawPage)
                     if (t == null) listener?.requestPageText(drawPage)
                     selPage = drawPage
                     selA = t?.nearestGlyph(pt.x, pt.y) ?: -1; selB = selA
                     if (selA < 0) selPage = -1
                 }
-                if (tool == Tool.ERASER) eraseAt(pt)
+                if (gTool == Tool.ERASER) eraseAt(pt)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!toolGesture) return
-                for (h in 0 until e.historySize) addToolPoint(pointInPage(drawPage, e.getHistoricalX(h), e.getHistoricalY(h)))
-                addToolPoint(pointInPage(drawPage, e.x, e.y))
+                for (h in 0 until e.historySize) addToolPoint(pointInPage(drawPage, e.getHistoricalX(h), e.getHistoricalY(h)), e.getHistoricalPressure(h))
+                addToolPoint(pointInPage(drawPage, e.x, e.y), e.pressure)
                 autoScrollEdge(e)
                 invalidate()
             }
@@ -766,17 +873,17 @@ class PdfDocView(context: Context) : View(context) {
     }
 
     private fun autoScrollEdge(e: MotionEvent) {
-        if (tool != Tool.TEXT_SELECT && tool !in setOf(Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY)) return
+        if (gTool != Tool.TEXT_SELECT && gTool !in setOf(Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY)) return
         val edge = 48 * dp
         if (e.y > height - edge) scrollByPx(0f, 12 * dp) else if (e.y < edge) scrollByPx(0f, -12 * dp)
     }
 
-    private fun addToolPoint(pt: PointF) {
+    private fun addToolPoint(pt: PointF, pressure: Float = 1f) {
         dragEnd = pt
-        when (tool) {
+        when (gTool) {
             Tool.PEN, Tool.HIGHLIGHTER -> {
                 val last = curStroke.last()
-                if (hypot(pt.x - last.x, pt.y - last.y) > 0.6f) curStroke.add(pt)
+                if (hypot(pt.x - last.x, pt.y - last.y) > 0.6f) { curStroke.add(pt); curPress.add(pressure) }
             }
             Tool.ERASER -> eraseAt(pt)
             Tool.TEXT_SELECT, Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY -> {
@@ -801,35 +908,46 @@ class PdfDocView(context: Context) : View(context) {
 
     private fun finishToolGesture() {
         val a0 = dragStart; val a1 = dragEnd
-        when (tool) {
+        when (gTool) {
             Tool.PEN, Tool.HIGHLIGHTER -> {
                 if (curStroke.size >= 2 || (curStroke.size == 1)) {
                     val pts = if (curStroke.size == 1) listOf(curStroke[0], PointF(curStroke[0].x + 0.5f, curStroke[0].y + 0.5f)) else curStroke.toList()
-                    val hl = tool == Tool.HIGHLIGHTER
-                    listener?.onAnnotCreated(Annot.Ink(nextAnnotId(), drawPage, style.color, listOf(pts),
-                        if (hl) max(style.width, 10f) else style.width, if (hl) 0.4f else style.opacity))
+                    val hl = gTool == Tool.HIGHLIGHTER
+                    val press = if (!gStylus || hl) null
+                        else if (curPress.size == pts.size) listOf(curPress.toList())
+                        else if (curStroke.size == 1) listOf(listOf(curPress.firstOrNull() ?: 1f, curPress.firstOrNull() ?: 1f)) else null
+                    listener?.onAnnotCreated(Annot.Ink(nextAnnotId(), drawPage, gStyle.color, listOf(pts),
+                        if (hl) max(gStyle.width, 10f) else gStyle.width, if (hl) 0.4f else gStyle.opacity, press))
                 }
             }
             Tool.RECT, Tool.ELLIPSE, Tool.LINE, Tool.ARROW -> {
                 if (a0 != null && a1 != null && hypot(a1.x - a0.x, a1.y - a0.y) > 4f) {
-                    val st = when (tool) { Tool.RECT -> ShapeType.RECT; Tool.ELLIPSE -> ShapeType.ELLIPSE; Tool.LINE -> ShapeType.LINE; else -> ShapeType.ARROW }
-                    listener?.onAnnotCreated(Annot.Shape(nextAnnotId(), drawPage, style.color, st, a0, a1, style.width, style.fill, style.opacity))
+                    val st = when (gTool) { Tool.RECT -> ShapeType.RECT; Tool.ELLIPSE -> ShapeType.ELLIPSE; Tool.LINE -> ShapeType.LINE; else -> ShapeType.ARROW }
+                    listener?.onAnnotCreated(Annot.Shape(nextAnnotId(), drawPage, gStyle.color, st, a0, a1, gStyle.width, gStyle.fill, gStyle.opacity))
                 }
             }
             Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY -> {
-                val mt = when (tool) { Tool.HIGHLIGHT -> MarkupType.HIGHLIGHT; Tool.UNDERLINE -> MarkupType.UNDERLINE; Tool.STRIKEOUT -> MarkupType.STRIKEOUT; else -> MarkupType.SQUIGGLY }
+                val mt = when (gTool) { Tool.HIGHLIGHT -> MarkupType.HIGHLIGHT; Tool.UNDERLINE -> MarkupType.UNDERLINE; Tool.STRIKEOUT -> MarkupType.STRIKEOUT; else -> MarkupType.SQUIGGLY }
                 val t = textProvider(drawPage)
                 if (t != null && selA >= 0) {
                     val gs = t.glyphRange(selA, selB)
                     val rects = t.lineRects(gs)
-                    if (rects.isNotEmpty()) listener?.onAnnotCreated(Annot.Markup(nextAnnotId(), drawPage, style.color, mt, rects, t.logicalText(gs)))
+                    if (rects.isNotEmpty()) listener?.onAnnotCreated(Annot.Markup(nextAnnotId(), drawPage, gStyle.color, mt, rects, t.logicalText(gs)))
                 } else if (a0 != null && a1 != null && abs(a1.x - a0.x) > 4 && abs(a1.y - a0.y) > 3) {
                     val r = RectF(min(a0.x, a1.x), min(a0.y, a1.y), max(a0.x, a1.x), max(a0.y, a1.y))
-                    listener?.onAnnotCreated(Annot.Markup(nextAnnotId(), drawPage, style.color, mt, listOf(r), ""))
+                    listener?.onAnnotCreated(Annot.Markup(nextAnnotId(), drawPage, gStyle.color, mt, listOf(r), ""))
                 }
                 selA = -1; selB = -1; selPage = -1
             }
             Tool.TEXT_SELECT -> { finishTextSelection(); dragStart = null; dragEnd = null; curStroke = ArrayList(); return }
+            Tool.REDACT -> if (a0 != null && a1 != null && abs(a1.x - a0.x) > 3 && abs(a1.y - a0.y) > 3) {
+                listener?.onAnnotCreated(Annot.Redact(nextAnnotId(), drawPage, Color.BLACK,
+                    RectF(min(a0.x, a1.x), min(a0.y, a1.y), max(a0.x, a1.x), max(a0.y, a1.y))))
+            }
+            Tool.MEASURE_DIST -> if (a0 != null && a1 != null && hypot(a1.x - a0.x, a1.y - a0.y) > 3f) {
+                val m = Annot.Measure(nextAnnotId(), drawPage, gStyle.color, listOf(a0, a1), false, "", 1.2f)
+                listener?.onAnnotCreated(m.copy(label = measureLabel(m, measureScale)))
+            }
             Tool.ERASER -> if (erasedExisting.isNotEmpty()) { listener?.onExistingErased(erasedExisting.toList()); erasedExisting.clear() }
             else -> {}
         }
@@ -848,7 +966,7 @@ class PdfDocView(context: Context) : View(context) {
 
     private fun cancelToolGesture() {
         toolGesture = false; curStroke = ArrayList(); dragStart = null; dragEnd = null; drawPage = -1
-        if (tool != Tool.TEXT_SELECT) { selA = -1; selB = -1; selPage = -1 }
+        if (gTool != Tool.TEXT_SELECT) { selA = -1; selB = -1; selPage = -1 }
         invalidate()
     }
 
@@ -865,6 +983,18 @@ class PdfDocView(context: Context) : View(context) {
                 if (hit != null) listener?.onToolTap(tool, hit.first, hit.second)
                 return
             }
+            Tool.EDIT_TEXT -> {
+                if (hit != null) {
+                    val t = textProvider(hit.first)
+                    if (t == null) listener?.requestPageText(hit.first)
+                    else {
+                        val g = t.nearestGlyph(hit.second.x, hit.second.y)
+                        if (g >= 0) listener?.onEditTextLine(hit.first, t.glyphs.filter { it.line == t.glyphs[g].line })
+                    }
+                }
+                return
+            }
+            Tool.MEASURE_AREA -> { if (hit != null) addPolyPoint(hit.first, hit.second); return }
             else -> {}
         }
         if (selA >= 0) { clearTextSelection(); return }
@@ -879,6 +1009,68 @@ class PdfDocView(context: Context) : View(context) {
             }
         }
         listener?.onEmptyTap()
+    }
+
+    // ---------------- area measurement ----------------
+
+    private fun addPolyPoint(page: Int, pt: PointF) {
+        if (pendingPolyPage != page) { pendingPoly.clear(); pendingPolyPage = page }
+        if (pendingPoly.size >= 3) {
+            val f = pendingPoly[0]
+            if (hypot(f.x - pt.x, f.y - pt.y) < 12 * dp / ptScale(page)) { finishPolygon(); return }
+        }
+        pendingPoly.add(pt)
+        listener?.onPolygonChanged(pendingPoly.size); invalidate()
+    }
+
+    fun finishPolygon() {
+        if (pendingPoly.size >= 3) {
+            val m = Annot.Measure(nextAnnotId(), pendingPolyPage, style.color, pendingPoly.toList(), true, "", 1.2f)
+            listener?.onAnnotCreated(m.copy(label = measureLabel(m, measureScale)))
+        }
+        cancelPolygon()
+    }
+
+    fun undoPolygonPoint() {
+        if (pendingPoly.isNotEmpty()) { pendingPoly.removeAt(pendingPoly.size - 1); listener?.onPolygonChanged(pendingPoly.size); invalidate() }
+    }
+
+    fun cancelPolygon() {
+        if (pendingPoly.isNotEmpty() || pendingPolyPage >= 0) {
+            pendingPoly.clear(); pendingPolyPage = -1; listener?.onPolygonChanged(0); invalidate()
+        }
+    }
+
+    // ---------------- auto scroll ----------------
+
+    var autoScrollDpPerSec = 0f
+        private set
+    private var lastFrameNs = 0L
+    private val autoRunnable = object : Runnable {
+        override fun run() {
+            if (autoScrollDpPerSec <= 0f) return
+            val now = System.nanoTime()
+            val dt = if (lastFrameNs == 0L) 0f else (now - lastFrameNs) / 1e9f
+            lastFrameNs = now
+            val bx = sx; val by = sy
+            val d = autoScrollDpPerSec * dp * dt
+            if (viewMode == ViewMode.HORIZONTAL) scrollByPx(d, 0f) else scrollByPx(0f, d)
+            if (dt > 0f && bx == sx && by == sy) { stopAutoScroll(); return }
+            postOnAnimation(this)
+        }
+    }
+
+    fun startAutoScroll(dpPerSec: Float) {
+        autoScrollDpPerSec = dpPerSec; lastFrameNs = 0L
+        removeCallbacks(autoRunnable); postOnAnimation(autoRunnable)
+    }
+
+    fun setAutoScrollSpeed(dpPerSec: Float) { if (autoScrollDpPerSec > 0f) autoScrollDpPerSec = dpPerSec }
+
+    fun stopAutoScroll() {
+        if (autoScrollDpPerSec > 0f) {
+            autoScrollDpPerSec = 0f; removeCallbacks(autoRunnable); listener?.onAutoScrollStopped()
+        }
     }
 
     /** Annotations used for drawing (with live preview of a moved/resized annotation). */

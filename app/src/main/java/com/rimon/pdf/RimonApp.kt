@@ -8,5 +8,6 @@ class RimonApp : Application() {
         super.onCreate()
         Prefs.init(this)
         PdfOps.init(this)
+        com.rimon.pdf.pdf.DigitalSign.dir = java.io.File(filesDir, "certs")
     }
 }

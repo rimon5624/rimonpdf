@@ -106,7 +106,7 @@ object PdfOps {
     fun load(file: File, password: String? = null): PDDocument =
         if (password.isNullOrEmpty()) PDDocument.load(file) else PDDocument.load(file, password)
 
-    private fun saveTo(doc: PDDocument, dst: File, keepPassword: String? = null) {
+    fun saveTo(doc: PDDocument, dst: File) {
         if (doc.isEncrypted) doc.isAllSecurityToBeRemoved = true
         dst.parentFile?.mkdirs()
         doc.save(dst)
@@ -163,7 +163,7 @@ object PdfOps {
     // Content stream helpers (display coordinates, y-down; converted inside)
     // ------------------------------------------------------------------
 
-    private class Pen(val cs: PDPageContentStream, val h: Float) {
+    class Pen(val cs: PDPageContentStream, val h: Float) {
         fun Y(y: Float) = h - y
         fun move(x: Float, y: Float) = cs.moveTo(x, Y(y))
         fun line(x: Float, y: Float) = cs.lineTo(x, Y(y))
@@ -211,12 +211,12 @@ object PdfOps {
         }
     }
 
-    private fun rgb(c: Int) = floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f)
+    fun rgb(c: Int) = floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f)
     private fun pdColor(c: Int) = PDColor(rgb(c), PDDeviceRGB.INSTANCE)
-    private fun PDPageContentStream.stroke(c: Int) { val f = rgb(c); setStrokingColor(f[0], f[1], f[2]) }
-    private fun PDPageContentStream.fillC(c: Int) { val f = rgb(c); setNonStrokingColor(f[0], f[1], f[2]) }
+    fun PDPageContentStream.stroke(c: Int) { val f = rgb(c); setStrokingColor(f[0], f[1], f[2]) }
+    fun PDPageContentStream.fillC(c: Int) { val f = rgb(c); setNonStrokingColor(f[0], f[1], f[2]) }
 
-    private fun alphaState(op: Float, multiply: Boolean): PDExtendedGraphicsState {
+    fun alphaState(op: Float, multiply: Boolean): PDExtendedGraphicsState {
         val gs = PDExtendedGraphicsState()
         gs.setStrokingAlphaConstant(op)
         gs.setNonStrokingAlphaConstant(op)
@@ -306,7 +306,14 @@ object PdfOps {
                     if (an.opacity < 1f) pen.cs.setGraphicsStateParameters(alphaState(an.opacity, an.opacity < 0.6f))
                     pen.cs.stroke(an.color); pen.cs.setLineWidth(an.width)
                     pen.cs.setLineCapStyle(1); pen.cs.setLineJoinStyle(1)
-                    an.strokes.forEach { s -> pen.smooth(s); pen.cs.stroke() }
+                    an.strokes.forEachIndexed { si, st ->
+                        val ps = an.pressures?.getOrNull(si)
+                        if (ps == null || ps.size != st.size || st.size < 2) { pen.smooth(st); pen.cs.stroke() }
+                        else for (i in 1 until st.size) {
+                            pen.cs.setLineWidth(AnnotPainter.pressureWidth(an.width, (ps[i - 1] + ps[i]) / 2f))
+                            pen.move(st[i - 1].x, st[i - 1].y); pen.line(st[i].x, st[i].y); pen.cs.stroke()
+                        }
+                    }
                 }
                 a.rectangle = r; a.appearance = ap
                 return a
@@ -457,6 +464,74 @@ object PdfOps {
                     if (w > rect.width() * 0.88f) { size *= rect.width() * 0.88f / w; w = f.width(f.bold, vis, size) }
                     pen.cs.fillC(an.color)
                     pen.text(f, f.bold, vis, rect.centerX() - w / 2, rect.centerY() + size * 0.36f, size)
+                }
+                a.rectangle = r; a.appearance = ap
+                return a
+            }
+            is Annot.Replace -> {
+                val f = fonts()
+                val font = if (an.bold) f.bold else f.regular
+                val a = newMarkup("FreeText")
+                stamp(a, page, null, an.text)
+                val c = rgb(an.color)
+                a.cosObject.setString(COSName.DA, "/Helv ${an.fontSize} Tf ${c[0]} ${c[1]} ${c[2]} rg")
+                border(a, 0f)
+                val lines = wrap(f, font, an.text, an.fontSize, max(an.cover.width(), 20f))
+                val lh = an.fontSize * 1.2f
+                val rect = RectF(an.cover.left, an.cover.top, an.cover.right, max(an.cover.bottom, an.cover.top + lines.size * lh))
+                val (r, ap) = buildAppearance(doc, geo, rect) { pen ->
+                    pen.cs.fillC(Color.WHITE); pen.rect(an.cover); pen.cs.fill()
+                    pen.cs.fillC(an.color)
+                    lines.forEachIndexed { i, ln ->
+                        val (vis, rtl) = toVisual(ln)
+                        val w = f.width(font, vis, an.fontSize)
+                        val x = if (rtl) rect.right - w else rect.left
+                        pen.text(f, font, vis, x, rect.top + an.fontSize * 0.9f + i * lh, an.fontSize)
+                    }
+                }
+                a.rectangle = r; a.appearance = ap
+                return a
+            }
+            is Annot.Redact -> return null   // applied separately (applyRedactions)
+            is Annot.Measure -> {
+                val f = fonts()
+                val sub = if (an.closed) "Polygon" else if (an.points.size == 2) "Line" else "PolyLine"
+                val a = newMarkup(sub)
+                stamp(a, page, an.color, an.label)
+                border(a, an.width)
+                val pdfPts = an.points.map { geo.toPdf(it.x, it.y) }
+                if (sub == "Line") a.cosObject.setItem(COSName.L, floats(pdfPts[0].x, pdfPts[0].y, pdfPts[1].x, pdfPts[1].y))
+                else a.cosObject.setItem(COSName.getPDFName("Vertices"), floats(*pdfPts.flatMap { listOf(it.x, it.y) }.toFloatArray()))
+                a.cosObject.setString(COSName.getPDFName("IT"), if (an.closed) "PolygonDimension" else "LineDimension")
+                val b = an.bounds().apply { inset(-30f, -12f) }
+                val (r, ap) = buildAppearance(doc, geo, b) { pen ->
+                    val pts = an.points
+                    pen.cs.stroke(an.color); pen.cs.setLineWidth(an.width); pen.cs.setLineCapStyle(1); pen.cs.setLineJoinStyle(1)
+                    if (an.closed) {
+                        pen.cs.saveGraphicsState()
+                        pen.cs.setGraphicsStateParameters(alphaState(0.18f, false))
+                        pen.cs.fillC(an.color)
+                        pen.move(pts[0].x, pts[0].y); pts.drop(1).forEach { pen.line(it.x, it.y) }; pen.cs.closePath(); pen.cs.fill()
+                        pen.cs.restoreGraphicsState()
+                        pen.cs.stroke(an.color); pen.cs.setLineWidth(an.width)
+                    }
+                    pen.move(pts[0].x, pts[0].y); pts.drop(1).forEach { pen.line(it.x, it.y) }
+                    if (an.closed) pen.cs.closePath()
+                    pen.cs.stroke()
+                    if (!an.closed && pts.size >= 2) {
+                        for ((e, o) in listOf(pts.first() to pts[1], pts.last() to pts[pts.size - 2])) {
+                            val ang = atan2(o.y - e.y, o.x - e.x) + (Math.PI / 2).toFloat()
+                            pen.move(e.x - 6f * cos(ang), e.y - 6f * sin(ang)); pen.line(e.x + 6f * cos(ang), e.y + 6f * sin(ang)); pen.cs.stroke()
+                        }
+                    }
+                    if (an.label.isNotEmpty()) {
+                        val lp = an.labelPoint(); val size = 9f
+                        val tw = f.width(f.bold, an.label, size)
+                        val bg = RectF(lp.x - tw / 2 - 4f, lp.y - 15f, lp.x + tw / 2 + 4f, lp.y - 2f)
+                        pen.cs.fillC(an.color); pen.roundRect(bg, 4f); pen.cs.fill()
+                        pen.cs.fillC(Color.WHITE)
+                        pen.text(f, f.bold, an.label, bg.left + 4f, bg.bottom - 3.5f, size)
+                    }
                 }
                 a.rectangle = r; a.appearance = ap
                 return a

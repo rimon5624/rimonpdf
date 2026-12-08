@@ -97,6 +97,71 @@ object Prefs {
     fun setBookmarks(key: String, s: Set<Int>) =
         sp.edit().putString("bm_${key.hashCode()}", s.sorted().joinToString(",")).apply()
 
+    // ---------------- S Pen ----------------
+    var penOnly: Boolean
+        get() = sp.getBoolean("pen_only", true)
+        set(v) = sp.edit().putBoolean("pen_only", v).apply()
+    var quickDraw: Boolean
+        get() = sp.getBoolean("quick_draw", true)
+        set(v) = sp.edit().putBoolean("quick_draw", v).apply()
+
+    // ---------------- reading ----------------
+    var rtlSpreads: Boolean
+        get() = sp.getBoolean("rtl_spreads", true)
+        set(v) = sp.edit().putBoolean("rtl_spreads", v).apply()
+    var coverAlone: Boolean
+        get() = sp.getBoolean("cover_alone", true)
+        set(v) = sp.edit().putBoolean("cover_alone", v).apply()
+    var autoScrollSpeed: Float
+        get() = sp.getFloat("as_speed", 40f)
+        set(v) = sp.edit().putFloat("as_speed", v).apply()
+    var reflowSize: Float
+        get() = sp.getFloat("reflow_size", 18f)
+        set(v) = sp.edit().putFloat("reflow_size", v).apply()
+
+    // ---------------- measurement scale (per document) ----------------
+    fun measureScale(key: String): Pair<Float, String>? {
+        val v = sp.getString("ms_${key.hashCode()}", null) ?: return null
+        val parts = v.split('|'); return parts[0].toFloatOrNull()?.let { it to parts.getOrElse(1) { "cm" } }
+    }
+    fun setMeasureScale(key: String, unitsPerPt: Float, unit: String) =
+        sp.edit().putString("ms_${key.hashCode()}", "$unitsPerPt|$unit").apply()
+
+    // ---------------- security ----------------
+    var appLock: Boolean
+        get() = sp.getBoolean("app_lock", false)
+        set(v) = sp.edit().putBoolean("app_lock", v).apply()
+    fun lockedFiles(): Set<String> = sp.getStringSet("locked", emptySet())!!.toSet()
+    fun isLocked(uri: String) = lockedFiles().contains(uri)
+    fun setLocked(uri: String, locked: Boolean) {
+        val s = lockedFiles().toMutableSet(); if (locked) s.add(uri) else s.remove(uri)
+        sp.edit().putStringSet("locked", s).apply()
+    }
+    var certName: String
+        get() = sp.getString("cert_name", "")!!
+        set(v) = sp.edit().putString("cert_name", v).apply()
+
+    // ---------------- AI ----------------
+    /** Google Gemini API key (free tier; PAID beyond the free quota). */
+    var geminiKey: String
+        get() = sp.getString("gemini_key", "")!!
+        set(v) = sp.edit().putString("gemini_key", v.trim()).apply()
+    var geminiModel: String
+        get() = sp.getString("gemini_model", com.rimon.pdf.pdf.Gemini.DEFAULT_MODEL)!!
+        set(v) = sp.edit().putString("gemini_model", v).apply()
+    var aiApp: String  // "pkg/activity" or ""
+        get() = sp.getString("ai_app", "")!!
+        set(v) = sp.edit().putString("ai_app", v).apply()
+    fun aiTemplates(): List<String> = try {
+        val a = JSONArray(sp.getString("ai_templates", "[]")); (0 until a.length()).map { a.getString(it) }
+    } catch (e: Exception) { emptyList() }
+    fun setAiTemplates(list: List<String>) = sp.edit().putString("ai_templates", JSONArray(list).toString()).apply()
+
+    // ---------------- personal details for autofill (stored on this device only) ----------------
+    val profileKeys = listOf("first", "last", "id", "birth", "phone", "email", "street", "city", "zip", "company", "role")
+    fun profile(k: String): String = sp.getString("pf_$k", "")!!
+    fun setProfile(k: String, v: String) = sp.edit().putString("pf_$k", v.trim()).apply()
+
     // ---------------- signatures ----------------
     val signatureDir: File get() = File(filesDir, "signatures").apply { mkdirs() }
     fun signatures(): List<File> = signatureDir.listFiles()?.filter { it.extension == "png" }?.sortedByDescending { it.lastModified() } ?: emptyList()
