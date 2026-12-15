@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   build:
+    # test-only pushes ([ui-test]) don't build/publish an APK
+    if: ${{ !contains(github.event.head_commit.message, '[ui-test]') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

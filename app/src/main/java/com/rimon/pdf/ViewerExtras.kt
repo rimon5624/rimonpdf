@@ -1,5 +1,14 @@
 package com.rimon.pdf
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
 import android.app.ActivityManager
 import android.content.Context
 import androidx.biometric.BiometricManager
@@ -85,66 +94,47 @@ object UriAccess {
 }
 
 /**
- * Dialog that covers exactly the whole screen, edge to edge, so that system-bar / keyboard insets are
- * measured against the real screen and applied ONCE:
- *  - full screen ([centered] = false): the caller pads its own content with WindowInsets.safeDrawing.
- *  - centered: this wrapper keeps the card inside the safe area; tapping outside dismisses.
+ * Full-screen or centered "dialog".
+ *  - full screen ([centered] = false): NOT a separate window. Drawn as an overlay inside the activity, so
+ *    the system-bar insets are the activity's own (verified on the emulator: dialog windows are clamped
+ *    between the bars by the system, which double-counted the top and hid the bottom). Insets are applied
+ *    once, relative to where the overlay actually sits (same method as the viewer's own bars); the keyboard
+ *    is respected too. Back closes it.
+ *  - centered: a plain platform dialog; the system keeps it inside the safe area. Padding passed = 0.
  */
 @androidx.compose.runtime.Composable
 fun EdgeDialog(onDismiss: () -> Unit, centered: Boolean, content: @androidx.compose.runtime.Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit) {
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        val view = androidx.compose.ui.platform.LocalView.current
-        val dark = com.rimon.pdf.ui.isAppDark()
-        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-        androidx.compose.runtime.SideEffect {
-            window?.let { w ->
-                w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
-                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(w, false)
-                w.statusBarColor = android.graphics.Color.TRANSPARENT
-                w.navigationBarColor = android.graphics.Color.TRANSPARENT
-                if (android.os.Build.VERSION.SDK_INT >= 29) w.isNavigationBarContrastEnforced = false
-                androidx.core.view.WindowCompat.getInsetsController(w, view).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
-                }
-            }
-        }
-        // Safe-area padding, counted once: the larger of the dialog's own insets and the activity's
-        // (some devices report zero insets to dialog windows).
-        val density = androidx.compose.ui.platform.LocalDensity.current
-        val dir = androidx.compose.ui.platform.LocalLayoutDirection.current
-        val sd = WindowInsets.safeDrawing
-        val act = androidx.compose.ui.platform.LocalContext.current.let { c ->
-            var x = c; while (x is android.content.ContextWrapper && x !is android.app.Activity) x = x.baseContext; x as? android.app.Activity
-        }
-        val ai = act?.window?.decorView?.let { androidx.core.view.ViewCompat.getRootWindowInsets(it) }
-            ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
-        val pad = with(density) {
-            androidx.compose.foundation.layout.PaddingValues(
-                start = maxOf(sd.getLeft(this, dir), if (dir == androidx.compose.ui.unit.LayoutDirection.Ltr) ai?.left ?: 0 else ai?.right ?: 0).toDp(),
-                top = maxOf(sd.getTop(this), ai?.top ?: 0).toDp(),
-                end = maxOf(sd.getRight(this, dir), if (dir == androidx.compose.ui.unit.LayoutDirection.Ltr) ai?.right ?: 0 else ai?.left ?: 0).toDp(),
-                bottom = maxOf(sd.getBottom(this), ai?.bottom ?: 0).toDp()
-            )
-        }
-        if (!centered) content(pad)
-        else {
-            val noRipple = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-            androidx.compose.foundation.layout.Box(
-                androidx.compose.ui.Modifier.fillMaxSize()
-                    .clickable(interactionSource = noRipple, indication = null, onClick = onDismiss)
-                    .padding(pad)
-                    .padding(vertical = 8.dp),
-                contentAlignment = androidx.compose.ui.Alignment.Center
-            ) {
-                // swallow taps on the card itself so they don't dismiss
-                androidx.compose.foundation.layout.Box(
-                    androidx.compose.ui.Modifier.clickable(interactionSource = noRipple, indication = null, onClick = {})
-                ) { content(pad) }
-            }
-        }
+    if (centered) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = onDismiss,
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) { content(androidx.compose.foundation.layout.PaddingValues(0.dp)) }
+        return
     }
+    androidx.activity.compose.BackHandler(onBack = onDismiss)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val dir = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val rootView = androidx.compose.ui.platform.LocalView.current
+    var topPx by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var gapPx by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val sys = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val ime = WindowInsets.ime.getBottom(density)
+    val pad = with(density) {
+        androidx.compose.foundation.layout.PaddingValues(
+            start = sys.getLeft(this, dir).toDp(),
+            end = sys.getRight(this, dir).toDp(),
+            top = (sys.getTop(this) - topPx).coerceAtLeast(0).toDp(),
+            bottom = (maxOf(sys.getBottom(this), ime) - gapPx).coerceAtLeast(0).toDp()
+        )
+    }
+    androidx.compose.foundation.layout.Box(
+        androidx.compose.ui.Modifier.fillMaxSize()
+            .onGloballyPositioned { c ->
+                val y = c.positionInWindow().y.toInt()
+                topPx = y.coerceAtLeast(0)
+                gapPx = (rootView.rootView.height - (y + c.size.height)).coerceAtLeast(0)
+            }
+            // take every touch so nothing reaches the screen underneath
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+    ) { content(pad) }
 }

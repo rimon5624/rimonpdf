@@ -94,7 +94,22 @@ def find(label, exact=False):
     return None
 
 
-def tap(label, exact=False, scroll=False, wait=1.6):
+def where(label, exact=True):
+    """Log the on-screen bounds of a label (for checking the system-bar gaps automatically)."""
+    root = dump()
+    if root is None:
+        return
+    labels = [label] + ([ALT[label]] if label in ALT else [])
+    for n in root.iter("node"):
+        for attr in ("text", "content-desc"):
+            v = n.get(attr) or ""
+            if any((v == lb) if exact else (lb in v) for lb in labels):
+                log(f"  bounds[{label}] = {n.get('bounds')}")
+                return
+    log(f"  bounds[{label}] = NOT ON SCREEN")
+
+
+def tap(label, exact=False, scroll=False, wait=1.6, sx=540):
     for attempt in range(5 if scroll else 1):
         p = find(label, exact)
         if p:
@@ -102,7 +117,7 @@ def tap(label, exact=False, scroll=False, wait=1.6):
             time.sleep(wait)
             return True
         if scroll:
-            sh("input swipe 540 1700 540 900 400")
+            sh(f"input swipe {sx} 1900 {sx} 900 400")
             time.sleep(0.8)
     log(f"  !! not found: {label}")
     return False
@@ -157,7 +172,11 @@ def run(mode):
     if tap("סריקת מסמך"):
         shot(f"{mode}_02_scan_options"); windows(f"{mode}_02_scan_options"); back()
     if tap("חיפוש בכל הקבצים", exact=True):
-        shot(f"{mode}_03_library_search"); windows(f"{mode}_03_library_search"); back()
+        shot(f"{mode}_03_library_search"); windows(f"{mode}_03_library_search"); where("חיפוש בכל הקבצים")
+        if tap("חיפוש במסמך"):
+            time.sleep(1.5); shot(f"{mode}_03b_library_search_keyboard")
+            back()
+        back()
     if tap("הגדרות", exact=True):
         shot(f"{mode}_04_settings")
         if tap("אשף חיבור", scroll=True):
@@ -169,24 +188,25 @@ def run(mode):
     shot(f"{mode}_10_viewer"); windows(f"{mode}_10_viewer")
     if tap("עמודים", exact=True):
         time.sleep(2)
-        shot(f"{mode}_11_page_manager"); windows(f"{mode}_11_page_manager"); back()
+        shot(f"{mode}_11_page_manager"); windows(f"{mode}_11_page_manager")
+        where("ניהול עמודים"); where("שכפול"); back()
     if tap("סימון", exact=True):
         shot(f"{mode}_12_annotate_tools")
         tap("קריאה", exact=True)
-    if tap("עוד", exact=True):
-        shot(f"{mode}_13_menu")
-        if tap("קריאה מותאמת", scroll=True):
-            time.sleep(2); shot(f"{mode}_14_reflow"); windows(f"{mode}_14_reflow"); back()
-    if tap("עוד", exact=True) and tap("סימן מים ומספור עמודים", scroll=True):
-        shot(f"{mode}_15_marks"); windows(f"{mode}_15_marks"); back()
-    if tap("עוד", exact=True) and tap("הגדרות תצוגה", scroll=True):
-        shot(f"{mode}_16_view_settings"); back()
-    if tap("עוד", exact=True) and tap("עוזר AI", scroll=True):
-        shot(f"{mode}_17_ai_sheet"); back()
-    if tap("עוד", exact=True) and tap("עזרה", exact=True, scroll=True):
-        shot(f"{mode}_18_help"); windows(f"{mode}_18_help"); back()
+    menu = [("קריאה מותאמת", "14_reflow"), ("סימן מים ומספור עמודים", "15_marks"),
+            ("הגדרות תצוגה", "16_view_settings"), ("עוזר AI", "17_ai_sheet"), ("עזרה", "18_help")]
+    for i, (item, name) in enumerate(menu):
+        open_viewer()
+        if tap("עוד", exact=True):
+            if i == 0:
+                shot(f"{mode}_13_menu")
+            if tap(item, exact=True, scroll=True, sx=300):
+                time.sleep(2); shot(f"{mode}_{name}"); windows(f"{mode}_{name}")
+                if name == "14_reflow":
+                    where("קריאה מותאמת")
+    open_viewer()
     if tap("חתימה ומילוי", exact=True) and tap("חתימה", exact=True):
-        time.sleep(1.5); shot(f"{mode}_19_signature"); windows(f"{mode}_19_signature"); back()
+        time.sleep(1.5); shot(f"{mode}_19_signature"); windows(f"{mode}_19_signature")
 
 
 if __name__ == "__main__":
