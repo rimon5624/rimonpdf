@@ -66,17 +66,31 @@ def bounds(node):
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
+# Hebrew / English variants of every label used below
+ALT = {
+    "סריקת מסמך": "Scan document", "חיפוש בכל הקבצים": "Search all files", "הגדרות": "Settings",
+    "אשף חיבור": "Connection wizard", "עמודים": "Pages", "סימון": "Annotate", "קריאה": "View", "עוד": "More",
+    "קריאה מותאמת": "Reflow reading", "סימן מים ומספור עמודים": "Watermark & page numbers",
+    "הגדרות תצוגה": "View settings", "עוזר AI": "AI assistant", "עזרה": "Help",
+    "חתימה ומילוי": "Sign & Fill", "חתימה": "Signature",
+}
+
+
 def find(label, exact=False):
     root = dump()
     if root is None:
+        log("  (ui dump failed)")
         return None
-    for n in root.iter("node"):
+    labels = [label] + ([ALT[label]] if label in ALT else [])
+    nodes = list(root.iter("node"))
+    for n in nodes:
         for attr in ("text", "content-desc"):
             v = n.get(attr) or ""
-            if (v == label) if exact else (label in v):
-                b = bounds(n)
-                if b:
-                    return b
+            for lb in labels:
+                if (v == lb) if exact else (lb in v):
+                    b = bounds(n)
+                    if b:
+                        return b
     return None
 
 
@@ -107,7 +121,8 @@ def setup():
     sh("settings put global animator_duration_scale 0")
     apk = sys.argv[1]
     log(adb("install", "-r", "-g", apk, timeout=240).stdout.decode(errors="ignore").strip())
-    sh(f"cmd locale set-app-locales {PKG} --locales iw")
+    sh(f"cmd locale set-app-locales {PKG} --user 0 --locales iw-IL")
+    log("  app locale: " + sh(f"cmd locale get-app-locales {PKG} --user 0").strip())
     # skip the first-run language picker; give the app a sample file
     prefs = ('<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map>\n'
              '<boolean name="lang_chosen" value="true" />\n</map>\n')
@@ -119,6 +134,8 @@ def setup():
     sh(f"am force-stop {PKG}")
     sh(f"run-as {PKG} sh -c 'mkdir -p shared_prefs files && cp /data/local/tmp/rimonpdf.xml shared_prefs/rimonpdf.xml && cp /data/local/tmp/sample.pdf files/sample.pdf'")
     log("  files: " + sh(f"run-as {PKG} ls files shared_prefs").replace("\n", " "))
+    sh(f"cmd locale set-app-locales {PKG} --user 0 --locales iw-IL")
+    log("  app locale after first launch: " + sh(f"cmd locale get-app-locales {PKG} --user 0").strip())
 
 
 def open_viewer():
