@@ -169,8 +169,8 @@ fun GeminiWizard(onClose: (Boolean) -> Unit) {
     }
 
     val steps = 4
-    Dialog(onDismissRequest = { onClose(false) }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(vertical = 8.dp).fillMaxWidth(0.95f).fillMaxHeight(0.88f)) {
+    EdgeDialog(onDismiss = { onClose(false) }, centered = true) {
+        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth(0.95f).fillMaxHeight(0.88f)) {
             Column(Modifier.padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)

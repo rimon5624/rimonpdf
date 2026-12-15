@@ -587,9 +587,9 @@ fun LibrarySearchDialog(act: MainActivity, close: () -> Unit) {
     var hits by remember { mutableStateOf<List<MainActivity.LibHit>?>(null) }
     var running by remember { mutableStateOf(false) }
     val co = rememberCoroutineScope()
-    androidx.compose.ui.window.Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    EdgeDialog(onDismiss = close, centered = false) { pad ->
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
+            Column(Modifier.padding(pad).padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = close) { Icon(Icons.Filled.Close, stringResource(R.string.close)) }
                     Text(stringResource(R.string.library_search), fontSize = 20.sp, fontWeight = FontWeight.Bold)

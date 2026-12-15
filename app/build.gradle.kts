@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.2.1"
+val appVersionName = "1.2.2"
 
 android {
     namespace = "com.rimon.pdf"
@@ -14,7 +14,7 @@ android {
         applicationId = "com.rimon.pdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
+        versionCode = 9
         versionName = appVersionName
     }
 
