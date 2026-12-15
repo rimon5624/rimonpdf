@@ -63,6 +63,8 @@ def bounds(node):
     if len(m) != 4:
         return None
     x1, y1, x2, y2 = map(int, m)
+    if x2 - x1 < 4 or y2 - y1 < 4:      # off-screen (e.g. not yet scrolled into a menu): not tappable
+        return None
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
