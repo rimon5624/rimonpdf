@@ -202,8 +202,8 @@ fun SignatureDialog(act: ViewerActivity, d: Dlg.Signature, close: () -> Unit) {
         else { act.ui.pendingSignature = path; if (act.ui.tool != Tool.SIGNATURE) act.selectTool(Tool.SIGNATURE); act.toast(R.string.tap_to_place) }
     }
 
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth(0.94f)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(vertical = 8.dp).fillMaxWidth(0.94f)) {
             Column(Modifier.padding(18.dp)) {
                 Text(stringResource(R.string.t_signature), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
@@ -469,9 +469,9 @@ fun PageManagerDialog(act: ViewerActivity, close: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     LaunchedEffect(s.pageCount) { sel.removeAll { it >= s.pageCount } }
 
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.systemBarsPadding()) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = close) { Icon(Icons.Filled.Close, stringResource(R.string.close)) }
                     Text(
@@ -854,8 +854,8 @@ fun ConfirmExitDialog(act: ViewerActivity, close: () -> Unit) {
 
 @Composable
 fun HelpDialog(close: () -> Unit) {
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.86f)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(vertical = 8.dp).fillMaxWidth(0.94f).fillMaxHeight(0.86f)) {
             Column(Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.QuestionMark, null, tint = MaterialTheme.colorScheme.primary)

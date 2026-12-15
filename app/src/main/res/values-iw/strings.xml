@@ -491,4 +491,6 @@
     <string name="size_any">ללא הגבלה</string>
     <string name="start_scan">התחל סריקה</string>
     <string name="whatsapp">וואטסאפ</string>
+    <string name="access_expired">אנדרואיד כבר לא מאפשר גישה לקובץ הזה (ההרשאה פגה). בחרו אותו שוב, והרשימה תתעדכן.</string>
+    <string name="file_missing">הקובץ הועבר או נמחק.</string>
 </resources>

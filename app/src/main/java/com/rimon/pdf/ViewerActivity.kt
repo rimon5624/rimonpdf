@@ -475,8 +475,9 @@ class ViewerActivity : AppCompatActivity() {
     }
     fun openNewTab() = newTabLauncher.launch(arrayOf("application/pdf"))
     fun openInNewTab(uri: Uri) {
-        startActivity(Intent(this, ViewerActivity::class.java).setData(uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+        val flags = UriAccess.flags(this, uri) ?: run { toast(R.string.access_expired); return }
+        try { startActivity(Intent(this, ViewerActivity::class.java).setData(uri).addFlags(flags)) }
+        catch (e: Exception) { toast(R.string.access_expired) }
     }
 
     // ---- compare ----

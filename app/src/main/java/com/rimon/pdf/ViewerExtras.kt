@@ -57,3 +57,23 @@ object OpenDocs {
         try { am.moveTaskToFront(taskId, 0) } catch (e: Exception) { }
     }
 }
+
+
+/** Which URI permissions we really hold — never pass on a grant we don't own (that throws SecurityException). */
+object UriAccess {
+    /** Grant flags to forward with an intent, or null when the file can no longer be read. */
+    fun flags(ctx: Context, uri: android.net.Uri): Int? {
+        if (uri.scheme == "file") return 0
+        if (uri.authority == "${ctx.packageName}.files") return android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val pid = android.os.Process.myPid(); val uid = android.os.Process.myUid()
+        val granted = android.content.pm.PackageManager.PERMISSION_GRANTED
+        val read = ctx.checkUriPermission(uri, pid, uid, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) == granted
+        if (!read) {
+            // some providers allow access without an explicit grant — probe it
+            val ok = try { ctx.contentResolver.openFileDescriptor(uri, "r")?.close(); true } catch (e: Exception) { false }
+            return if (ok) 0 else null
+        }
+        val write = ctx.checkUriPermission(uri, pid, uid, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == granted
+        return android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (write) android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+    }
+}

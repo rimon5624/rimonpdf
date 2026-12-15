@@ -217,11 +217,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun openHit(h: LibHit, q: String) {
-        val u = Uri.parse(h.uri)
-        val i = Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_SEARCH, q).putExtra(ViewerActivity.EXTRA_PAGE, h.page)
-        if (u.scheme == "file") i.data = FileProvider.getUriForFile(this, "$packageName.files", File(u.path ?: "")) else i.data = u
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        startActivity(i)
+        val u0 = Uri.parse(h.uri)
+        val u = if (u0.scheme == "file") FileProvider.getUriForFile(this, "$packageName.files", File(u0.path ?: "")) else u0
+        launchViewer(u, persist = false, extras = Intent().putExtra(ViewerActivity.EXTRA_SEARCH, q).putExtra(ViewerActivity.EXTRA_PAGE, h.page))
     }
 
     override fun onResume() {
@@ -235,7 +233,32 @@ class MainActivity : AppCompatActivity() {
 
     fun toast(id: Int) = Toast.makeText(this, id, Toast.LENGTH_SHORT).show()
 
-    fun openUri(uri: Uri, persist: Boolean, category: String? = null) {
+    /** File whose access expired; the user re-picks it and the lists are updated. */
+    private var reopenOld: String? = null
+    private var reopenExtras: Intent? = null
+    val reopenLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val old = reopenOld; val extras = reopenExtras
+        reopenOld = null; reopenExtras = null
+        if (uri == null || old == null) return@registerForActivityResult
+        Prefs.removeRecent(old)
+        Prefs.scans().firstOrNull { it.uri == old }?.let { r ->
+            Prefs.removeScan(old)
+            Prefs.addScan(r.copy(uri = uri.toString()))
+            Prefs.setScanText(uri.toString(), Prefs.scanText(old))
+        }
+        if (Prefs.isLocked(old)) { Prefs.setLocked(old, false); Prefs.setLocked(uri.toString(), true) }
+        recents = Prefs.recents()
+        launchViewer(uri, persist = true, extras = extras)
+    }
+
+    private fun accessExpired(uri: Uri, extras: Intent?) {
+        toast(R.string.access_expired)
+        reopenOld = uri.toString(); reopenExtras = extras
+        try { reopenLauncher.launch(arrayOf("application/pdf")) } catch (e: Exception) { }
+    }
+
+    /** Opens the viewer forwarding only the URI permissions we really hold. */
+    fun launchViewer(uri: Uri, persist: Boolean, extras: Intent? = null) {
         if (persist) {
             try {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -243,10 +266,14 @@ class MainActivity : AppCompatActivity() {
                 try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             }
         }
-        startActivity(Intent(this, ViewerActivity::class.java).apply {
-            data = uri; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            category?.let { putExtra(ViewerActivity.EXTRA_CATEGORY, it) }
-        })
+        val flags = UriAccess.flags(this, uri) ?: run { accessExpired(uri, extras); return }
+        val i = Intent(this, ViewerActivity::class.java).setData(uri).addFlags(flags)
+        extras?.extras?.let { i.putExtras(it) }
+        try { startActivity(i) } catch (e: SecurityException) { accessExpired(uri, extras) } catch (e: Exception) { toast(R.string.error_open) }
+    }
+
+    fun openUri(uri: Uri, persist: Boolean, category: String? = null) {
+        launchViewer(uri, persist, category?.let { Intent().putExtra(ViewerActivity.EXTRA_CATEGORY, it) })
     }
 
     fun openFile(f: File) {
@@ -560,9 +587,9 @@ fun LibrarySearchDialog(act: MainActivity, close: () -> Unit) {
     var hits by remember { mutableStateOf<List<MainActivity.LibHit>?>(null) }
     var running by remember { mutableStateOf(false) }
     val co = rememberCoroutineScope()
-    androidx.compose.ui.window.Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.systemBarsPadding().padding(12.dp)) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = close) { Icon(Icons.Filled.Close, stringResource(R.string.close)) }
                     Text(stringResource(R.string.library_search), fontSize = 20.sp, fontWeight = FontWeight.Bold)

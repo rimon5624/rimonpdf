@@ -82,8 +82,14 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         scope.launch {
             loading = true
             try {
-                withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openInputStream(uri)!!.use { inp -> FileOutputStream(cur).use { inp.copyTo(it) } }
+                try {
+                    withContext(Dispatchers.IO) {
+                        ctx.contentResolver.openInputStream(uri)!!.use { inp -> FileOutputStream(cur).use { inp.copyTo(it) } }
+                    }
+                } catch (e: SecurityException) {
+                    error = ctx.getString(R.string.access_expired); loading = false; return@launch
+                } catch (e: java.io.FileNotFoundException) {
+                    error = ctx.getString(R.string.file_missing); loading = false; return@launch
                 }
                 originalFile = cur
                 val sec = withContext(Dispatchers.IO) { PdfTools.security(cur) }

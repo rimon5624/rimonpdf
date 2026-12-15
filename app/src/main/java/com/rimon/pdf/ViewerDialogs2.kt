@@ -421,8 +421,8 @@ fun MarksDialog(act: ViewerActivity, close: () -> Unit) {
     var to by remember { mutableStateOf(n.toString()) }
     val formats = listOf("{n}", "{n} / {N}", stringResource(R.string.fmt_page_of))
     val working = stringResource(R.string.working)
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth(0.95f).fillMaxHeight(0.9f)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(vertical = 8.dp).fillMaxWidth(0.95f).fillMaxHeight(0.9f)) {
             Column(Modifier.padding(18.dp)) {
                 Text(stringResource(R.string.marks), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -608,9 +608,9 @@ fun ReflowDialog(act: ViewerActivity, close: () -> Unit) {
     val bg = when { night -> Color(0xFF151517); sepia -> Color(0xFFF6ECD2); else -> Color(0xFFFFFDF9) }
     val fg = if (night) Color(0xFFE6E6E6) else Color(0xFF222222)
     val listState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = act.ui.page.coerceIn(0, max(0, s.pageCount - 1)))
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = bg) {
-            Column(Modifier.systemBarsPadding()) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = close) { Icon(Icons.Filled.Close, stringResource(R.string.close), tint = fg) }
                     Text(stringResource(R.string.reflow), color = fg, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
