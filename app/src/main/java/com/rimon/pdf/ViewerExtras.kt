@@ -13,7 +13,8 @@ import java.lang.ref.WeakReference
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.ui.unit.dp
 
 /** Fingerprint / face / device PIN lock. */
@@ -115,7 +116,7 @@ fun EdgeDialog(onDismiss: () -> Unit, centered: Boolean, content: @androidx.comp
         // (some devices report zero insets to dialog windows).
         val density = androidx.compose.ui.platform.LocalDensity.current
         val dir = androidx.compose.ui.platform.LocalLayoutDirection.current
-        val sd = androidx.compose.foundation.layout.WindowInsets.safeDrawing
+        val sd = WindowInsets.safeDrawing
         val act = androidx.compose.ui.platform.LocalContext.current.let { c ->
             var x = c; while (x is android.content.ContextWrapper && x !is android.app.Activity) x = x.baseContext; x as? android.app.Activity
         }
