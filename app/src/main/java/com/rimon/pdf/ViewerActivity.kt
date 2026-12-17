@@ -473,7 +473,8 @@ class ViewerActivity : AppCompatActivity() {
                         val md = if (q == ImgQuality.NORMAL) 1800 else q.maxDim
                         val bmp = (if (untouched) Img.decode(this@ViewerActivity, uri, md)
                             else ScanPipeline.editedBitmap(this@ViewerActivity, p, ScanOptions(quality = q), md)) ?: return@withContext null
-                        val png = bmp.hasAlpha() || q == ImgQuality.LOSSLESS || p.edit.filter == PageFilter.BW
+                        // an edited picture is opaque (corners filled), so it can be JPEG; transparency only matters for untouched pictures
+                        val png = (untouched && bmp.hasAlpha()) || q == ImgQuality.LOSSLESS || p.edit.filter == PageFilter.BW
                         val out = File(filesDir, "images/$ts.${if (png) "png" else "jpg"}").apply { parentFile?.mkdirs() }
                         if (png) Img.writePng(bmp, out) else Img.writeJpeg(bmp, out, q.jpeg)
                         Triple(out, bmp.width, bmp.height).also { bmp.recycle() }
