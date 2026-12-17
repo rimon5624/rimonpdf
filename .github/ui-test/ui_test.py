@@ -155,6 +155,147 @@ def setup():
     log("  app locale after first launch: " + sh(f"cmd locale get-app-locales {PKG} --user 0").strip())
 
 
+# ---------------------------------------------------------------------------
+# Scan editing / quality tests
+# ---------------------------------------------------------------------------
+def make_images():
+    """A tilted document photo (paper on a dark desk, shadow) and a 48 MP stress picture."""
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter
+    W, H = 2480, 3508
+    page = Image.new("RGB", (W, H), (246, 244, 238))
+    d = ImageDraw.Draw(page)
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 46)
+    except Exception:
+        font = ImageFont.load_default()
+    d.text((200, 160), "RimonPDF scan quality test", fill=(20, 20, 20), font=font)
+    for i in range(52):
+        d.text((200, 300 + i * 60), f"Line {i + 1:02d}: The quick brown fox jumps over the lazy dog 0123456789", fill=(25, 25, 25), font=font)
+    rot = page.rotate(5, expand=True, fillcolor=(70, 62, 55))          # tilted 5 degrees
+    desk = Image.new("RGB", (3000, 4000), (70, 62, 55))
+    desk.paste(rot, ((3000 - rot.width) // 2, (4000 - rot.height) // 2))
+    shade = Image.linear_gradient("L").resize((3000, 4000)).point(lambda v: 255 - v // 3)   # light falls off to one side
+    desk = Image.composite(desk, Image.new("RGB", desk.size, (0, 0, 0)), shade)
+    desk.save("/tmp/tilted.jpg", quality=92)
+    big = desk.resize((6000, 8000), Image.BICUBIC)
+    big.save("/tmp/big.jpg", quality=90)
+    log(f"  test images: tilted 3000x4000 {os.path.getsize('/tmp/tilted.jpg') // 1024} KB, big 6000x8000 {os.path.getsize('/tmp/big.jpg') // 1024} KB")
+
+
+def set_prefs(quality, opts):
+    import json, html
+    prefs = ('<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map>\n'
+             '<boolean name="lang_chosen" value="true" />\n'
+             f'<string name="img_quality">{quality}</string>\n'
+             f'<string name="scan_opts">{html.escape(json.dumps(opts))}</string>\n</map>\n')
+    with open("/tmp/rimonpdf.xml", "w") as f:
+        f.write(prefs)
+    sh(f"am force-stop {PKG}")
+    adb("push", "/tmp/rimonpdf.xml", "/data/local/tmp/rimonpdf.xml")
+    sh(f"run-as {PKG} cp /data/local/tmp/rimonpdf.xml shared_prefs/rimonpdf.xml")
+
+
+def share_image(local, name):
+    adb("push", local, f"/data/local/tmp/{name}")
+    sh(f"run-as {PKG} cp /data/local/tmp/{name} files/{name}")
+    sh(f"am start -W -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM "
+       f"content://{PKG}.files/files/{name} -n {PKG}/.MainActivity")
+
+
+def wait_for(labels, secs):
+    t = time.time()
+    while time.time() - t < secs:
+        for lb in labels:
+            if find(lb, exact=True):
+                return lb
+        time.sleep(2)
+    return None
+
+
+def finish_save(tag):
+    """Save → (system 'save as' picker → back = keep inside the app) → result sheet; then pull the PDF."""
+    sh(f"run-as {PKG} rm -rf files/scans")
+    tap("שמירה", exact=True, wait=1)
+    t0 = time.time()
+    got = wait_for(["סיום", "Save", "SAVE", "שמירה"], 240)
+    log(f"  processing took {int(time.time() - t0)}s, then: {got}")
+    time.sleep(2); shot(f"{tag}_save_picker")
+    back(3)
+    wait_for(["פתיחה"], 30)
+    shot(f"{tag}_result")
+    lst = sh(f"run-as {PKG} sh -c 'ls files/scans/*/*.pdf'").split()
+    log(f"  saved: {lst}")
+    if lst:
+        sh(f"run-as {PKG} cat '{lst[0]}' > /data/local/tmp/{tag}.pdf")
+        adb("pull", f"/data/local/tmp/{tag}.pdf", os.path.join(OUT, f"{tag}.pdf"))
+        analyze(os.path.join(OUT, f"{tag}.pdf"), tag)
+
+
+def analyze(path, tag):
+    try:
+        from pypdf import PdfReader
+        import hashlib
+        r = PdfReader(path)
+        for i, p in enumerate(r.pages):
+            for nm, xo in (p["/Resources"].get("/XObject") or {}).items():
+                o = xo.get_object()
+                if o.get("/Subtype") == "/Image":
+                    raw = o._data if hasattr(o, "_data") else b""
+                    log(f"  [{tag}] page {i + 1}: image {o['/Width']}x{o['/Height']} filter={o.get('/Filter')} "
+                        f"bytes={len(raw)} md5={hashlib.md5(raw).hexdigest()[:10]}")
+        log(f"  [{tag}] file size {os.path.getsize(path) // 1024} KB")
+    except Exception as e:
+        log(f"  [{tag}] analyze failed: {e}")
+
+
+def scan_tests():
+    log("== scan editing")
+    make_images()
+    import hashlib
+    log(f"  tilted.jpg md5={hashlib.md5(open('/tmp/tilted.jpg','rb').read()).hexdigest()[:10]}")
+    base = {"mode": "DOCUMENT", "color": "COLOR", "kb": 0, "ocr": False, "rot": True, "name": False,
+            "review": True, "deskew": True, "flatten": False, "enhance": False, "crop": False}
+
+    # 1) high quality, automatic corrections, crop editor
+    for mode in ("light", "dark"):
+        sh(f"cmd uimode night {'yes' if mode == 'dark' else 'no'}")
+        set_prefs("HIGH", base)
+        share_image("/tmp/tilted.jpg", "tilted.jpg")
+        got = wait_for(["שיפור אוטומטי"], 40)
+        log(f"  review screen: {got}")
+        time.sleep(4); shot(f"{mode}_20_review"); windows(f"{mode}_20_review")
+        where("שמירה"); where("תיקונים")
+        if tap("שיפור אוטומטי", exact=True, wait=7):
+            shot(f"{mode}_21_review_auto")
+        if tap("חיתוך ופרספקטיבה", exact=True, wait=4):
+            shot(f"{mode}_22_crop")
+            if tap("זיהוי גבולות", exact=True, wait=5):
+                shot(f"{mode}_23_crop_detected")
+            # drag the top-left corner handle a bit (magnifier shows while dragging)
+            tap("תיקונים", exact=True, wait=5)
+            shot(f"{mode}_24_after_crop")
+        if mode == "light":
+            finish_save("high_auto")
+        else:
+            back(1); shot(f"{mode}_25_cancel_q"); tap("ביטול הסריקה", exact=True)
+
+    sh("cmd uimode night no")
+    # 2) lossless: untouched page must be embedded byte-for-byte
+    set_prefs("LOSSLESS", dict(base, deskew=False, rot=False))
+    share_image("/tmp/tilted.jpg", "tilted.jpg")
+    wait_for(["שיפור אוטומטי"], 40); time.sleep(3)
+    tap("חזרה למקור", exact=True, wait=3)
+    finish_save("lossless")
+
+    # 3) maximum quality on a 48 MP picture: must not crash
+    set_prefs("MAX", dict(base, flatten=True, enhance=True))
+    share_image("/tmp/big.jpg", "big.jpg")
+    got = wait_for(["שיפור אוטומטי"], 60); time.sleep(6)
+    shot("light_26_big_review")
+    finish_save("max_big")
+    log("  memory: " + sh(f"dumpsys meminfo {PKG} | grep -E 'TOTAL PSS|Java Heap|Native Heap' | head -3").replace("\n", " | "))
+
+
 def open_viewer():
     sh(f"am force-stop {PKG}")
     sh(f"am start -W -a android.intent.action.VIEW -t application/pdf "
@@ -215,11 +356,16 @@ if __name__ == "__main__":
     t0 = time.time()
     try:
         setup()
-        for m in ("light", "dark"):
-            try:
-                run(m)
-            except Exception as e:
-                log(f"!! {m} crashed: {e}")
+        try:
+            scan_tests()
+        except Exception as e:
+            log(f"!! scan tests error: {e}")
+        if "--full" in sys.argv:
+            for m in ("light", "dark"):
+                try:
+                    run(m)
+                except Exception as e:
+                    log(f"!! {m} crashed: {e}")
         # crash check
         crashes = sh("logcat -d -b crash")
         with open(os.path.join(OUT, "crash_log.txt"), "w", encoding="utf-8") as f:

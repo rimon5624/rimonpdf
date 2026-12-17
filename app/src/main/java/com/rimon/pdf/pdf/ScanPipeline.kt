@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.googlecode.tesseract.android.TessBaseAPI
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -38,11 +39,18 @@ data class ScanOptions(
     val splitBlank: Boolean = false,
     val protectIds: Boolean = true,
     val idWatermark: String = "",
-    val rtlBook: Boolean = true
+    val rtlBook: Boolean = true,
+    val quality: ImgQuality = ImgQuality.NORMAL,
+    val autoDeskew: Boolean = true,      // straighten tilted text
+    val autoFlatten: Boolean = false,    // remove shadows / even out light
+    val autoEnhance: Boolean = false,    // automatic contrast
+    val autoCrop: Boolean = false,       // re-detect document edges / perspective
+    val review: Boolean = true           // open the edit screen before saving
 )
 
 data class ScanOutput(
-    val file: File, val name: String, val category: String, val pages: Int, val text: String
+    val file: File, val name: String, val category: String, val pages: Int, val text: String,
+    val width: Int = 0, val height: Int = 0       // pixel size of the first page image
 )
 
 data class ReceiptData(val vendor: String, val date: String, val total: String, val vat: String)
@@ -73,24 +81,35 @@ object ScanPipeline {
         return out
     }
 
-    /** Adaptive (local-mean) threshold → crisp black & white, good for text. */
+    /**
+     * Adaptive (local-mean) threshold → crisp black & white, good for text.
+     * The local mean is computed on a reduced grid and interpolated, so memory stays ~1 row stripe.
+     */
     fun blackWhite(src: Bitmap): Bitmap {
         val w = src.width; val h = src.height
-        val px = IntArray(w * h); src.getPixels(px, 0, w, 0, 0, w, h)
-        val g = IntArray(w * h) { lum(px[it]) }
-        val integ = LongArray((w + 1) * (h + 1))
-        for (y in 0 until h) {
-            var row = 0L
-            for (x in 0 until w) { row += g[y * w + x]; integ[(y + 1) * (w + 1) + x + 1] = integ[y * (w + 1) + x + 1] + row }
-        }
         val r = max(8, min(w, h) / 40)
-        for (y in 0 until h) for (x in 0 until w) {
-            val x0 = max(0, x - r); val y0 = max(0, y - r); val x1 = min(w - 1, x + r); val y1 = min(h - 1, y + r)
-            val cnt = (x1 - x0 + 1) * (y1 - y0 + 1)
-            val sum = integ[(y1 + 1) * (w + 1) + x1 + 1] - integ[y0 * (w + 1) + x1 + 1] - integ[(y1 + 1) * (w + 1) + x0] + integ[y0 * (w + 1) + x0]
-            px[y * w + x] = if (g[y * w + x] * cnt < sum * 88 / 100) Color.BLACK else Color.WHITE
+        val f = max(1, r / 4)
+        val gw = max(1, w / f); val gh = max(1, h / f)
+        val sm = Bitmap.createScaledBitmap(src, gw, gh, true)
+        val sp = IntArray(gw * gh); sm.getPixels(sp, 0, gw, 0, 0, gw, gh)
+        if (sm !== src) sm.recycle()
+        val mean = ScanMath.boxMean(IntArray(sp.size) { lum(sp[it]) }, gw, gh, max(1, r / f))
+        val out = if (src.isMutable) src else src.copy(Bitmap.Config.ARGB_8888, true)
+        val rows = max(1, 1_000_000 / w)
+        val buf = IntArray(w * rows)
+        var y0 = 0
+        while (y0 < h) {
+            val n = min(rows, h - y0)
+            out.getPixels(buf, 0, w, 0, y0, w, n)
+            for (yy in 0 until n) for (x in 0 until w) {
+                val i = yy * w + x
+                val m = ScanMath.sample(mean, gw, gh, x, y0 + yy, w, h)
+                buf[i] = if (lum(buf[i]) * 100 < m * 88) Color.BLACK else Color.WHITE
+            }
+            out.setPixels(buf, 0, w, 0, y0, w, n)
+            y0 += n
         }
-        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        return out
     }
 
     /** Whiteboard / screen photo: stretch levels and boost colour. */
@@ -183,26 +202,43 @@ object ScanPipeline {
     private const val A4W = 595f
     private const val A4H = 842f
 
-    private fun pageFor(doc: PDDocument, mode: ScanMode, b: Bitmap): Pair<PDPage, RectF> {
+    private fun pageFor(mode: ScanMode, bw: Int, bh: Int): Pair<PDPage, RectF> {
         return when (mode) {
             ScanMode.RECEIPT -> {
-                val w = 227f; val h = w * b.height / b.width
+                val w = 227f; val h = w * bh / bw
                 PDPage(PDRectangle(w, h)) to RectF(0f, 0f, w, h)
             }
             else -> {
-                val land = b.width > b.height * 1.05f
+                val land = bw > bh * 1.05f
                 val pw = if (land) A4H else A4W; val ph = if (land) A4W else A4H
-                val sc = min(pw / b.width, ph / b.height)
-                val w = b.width * sc; val h = b.height * sc
+                val sc = min(pw / bw, ph / bh)
+                val w = bw * sc; val h = bh * sc
                 PDPage(PDRectangle(pw, ph)) to RectF((pw - w) / 2, (ph - h) / 2, (pw + w) / 2, (ph + h) / 2)
             }
         }
     }
 
-    private fun drawImage(doc: PDDocument, cs: PDPageContentStream, b: Bitmap, r: RectF, bw: Boolean, quality: Float) {
-        val img = if (bw) LosslessFactory.createFromImage(doc, b) else JPEGFactory.createFromImage(doc, b, quality)
-        // r is in top-left coordinates of an unrotated page; PDF y is bottom-up — handled by caller via page height
-        cs.drawImage(img, r.left, r.top, r.width(), r.height())
+    /** Page image for the PDF: the stored file as-is, or re-encoded smaller for a size limit. */
+    private fun pageImage(doc: PDDocument, f: File, re: Pair<Float, Float>?): Pair<com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject, IntArray> {
+        val sz = Img.fileSize(f)
+        if (re == null) return Img.embedFile(doc, f) to sz
+        val (q, sc) = re
+        val o = BitmapFactory.Options()
+        var sample = 1
+        while (max(sz[0], sz[1]) / (sample * 2) >= max(sz[0], sz[1]) * sc) sample *= 2
+        o.inSampleSize = sample
+        val b0 = BitmapFactory.decodeFile(f.path, o) ?: throw java.io.IOException("decode ${f.name}")
+        val tw = max(1, (sz[0] * sc).toInt()); val th = max(1, (sz[1] * sc).toInt())
+        val b = if (b0.width != tw || b0.height != th) Bitmap.createScaledBitmap(b0, tw, th, true).also { if (it !== b0) b0.recycle() } else b0
+        return try {
+            (if (f.name.endsWith(".png") && isBW(b)) LosslessFactory.createFromImage(doc, b) else JPEGFactory.createFromImage(doc, b, q)) to sz
+        } finally { b.recycle() }
+    }
+
+    private fun isBW(b: Bitmap): Boolean {
+        val s = scaled(b, 64)
+        val px = IntArray(s.width * s.height); s.getPixels(px, 0, s.width, 0, 0, s.width, s.height)
+        return px.all { val v = it and 0xFFFFFF; v == 0 || v == 0xFFFFFF }
     }
 
     private fun stampText(doc: PDDocument, page: PDPage, fonts: PdfOps.Fonts, text: String) {
@@ -214,45 +250,43 @@ object ScanPipeline {
         }
     }
 
-    private fun buildPdf(group: List<Bitmap>, o: ScanOptions, out: File, quality: Float, scale: Float) {
-        PDDocument().use { doc ->
+    private fun buildPdf(group: List<File>, o: ScanOptions, out: File, re: Pair<Float, Float>?) {
+        val tmpDir = File(out.parentFile, "pdfbox_tmp").apply { mkdirs() }
+        PDDocument(MemoryUsageSetting.setupMixed(24L * 1024 * 1024).setTempDir(tmpDir)).use { doc ->
             val fonts by lazy { PdfOps.Fonts(doc) }
             val stamp = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(Date())
-            val bw = o.color == ScanColor.BW
-            fun fit(b: Bitmap) = if (scale < 0.999f) Bitmap.createScaledBitmap(b, max(1, (b.width * scale).toInt()), max(1, (b.height * scale).toInt()), true) else b
             if (o.mode == ScanMode.ID_CARD) {
                 // up to 2 card sides per A4 page at real card size (85.6 x 54 mm)
                 group.chunked(2).forEach { sides ->
                     val page = PDPage(PDRectangle(A4W, A4H)); doc.addPage(page)
                     PDPageContentStream(doc, page).use { cs ->
-                        sides.forEachIndexed { i, b0 ->
-                            val b = fit(b0)
+                        sides.forEachIndexed { i, f ->
+                            val (img, sz) = pageImage(doc, f, re)
                             val cardW = 85.6f / 25.4f * 72f * 1.25f; val cardH = 54f / 25.4f * 72f * 1.25f
-                            val land = b.width >= b.height
+                            val land = sz[0] >= sz[1]
                             val bw0 = if (land) cardW else cardH; val bh0 = if (land) cardH else cardW
-                            val sc = min(bw0 / b.width, bh0 / b.height)
-                            val w = b.width * sc; val h = b.height * sc
+                            val sc = min(bw0 / sz[0], bh0 / sz[1])
+                            val w = sz[0] * sc; val h = sz[1] * sc
                             val cy = if (i == 0) A4H * 0.70f else A4H * 0.32f
-                            drawImage(doc, cs, b, RectF((A4W - w) / 2, cy - h / 2, (A4W + w) / 2, cy + h / 2), bw, quality)
+                            cs.drawImage(img, (A4W - w) / 2, cy - h / 2, w, h)
                         }
                     }
                     if (o.dateStamp) stampText(doc, page, fonts, "נסרק: $stamp")
                 }
             } else {
-                group.forEach { b0 ->
-                    val b = fit(b0)
-                    val (page, r) = pageFor(doc, o.mode, b)
+                group.forEach { f ->
+                    val (img, sz) = pageImage(doc, f, re)
+                    val (page, r) = pageFor(o.mode, sz[0], sz[1])
                     doc.addPage(page)
                     val ph = page.mediaBox.height
-                    PDPageContentStream(doc, page).use { cs ->
-                        drawImage(doc, cs, b, RectF(r.left, ph - r.bottom, r.right, ph - r.top), bw, quality)
-                    }
+                    PDPageContentStream(doc, page).use { cs -> cs.drawImage(img, r.left, ph - r.bottom, r.width(), r.height()) }
                     if (o.dateStamp) stampText(doc, page, fonts, "נסרק: $stamp")
                 }
             }
             out.parentFile?.mkdirs()
             doc.save(out)
         }
+        tmpDir.deleteRecursively()
     }
 
     // ------------------------------------------------------------------
@@ -334,79 +368,124 @@ object ScanPipeline {
      * Processes scanned page images into one or more PDFs (blank pages split documents).
      * [progress] receives (stage, done, total). Runs on a background thread.
      */
-    fun process(ctx: Context, images: List<Uri>, o: ScanOptions, outDir: File, progress: (String, Int, Int) -> Unit): List<ScanOutput> {
-        // 1. load
-        val bitmaps = ArrayList<Bitmap>()
-        images.forEachIndexed { i, u ->
-            progress("load", i, images.size)
-            PdfOps.decodeImage(ctx, u, 2600)?.let { bitmaps.add(if (it.config != Bitmap.Config.ARGB_8888) it.copy(Bitmap.Config.ARGB_8888, false) else it) }
-        }
-        if (bitmaps.isEmpty()) return emptyList()
+    /** Colour filter that really applies to a page. */
+    private fun filterFor(e: PageEdit, o: ScanOptions): PageFilter = when {
+        e.filter != PageFilter.AUTO -> e.filter
+        o.mode == ScanMode.WHITEBOARD -> PageFilter.WHITEBOARD
+        o.color == ScanColor.GRAY -> PageFilter.GRAY
+        o.color == ScanColor.BW -> PageFilter.BW
+        else -> PageFilter.ORIGINAL
+    }
 
-        // 2. split documents on blank pages
-        val groups = ArrayList<MutableList<Bitmap>>()
-        var cur = ArrayList<Bitmap>()
-        for (b in bitmaps) {
-            if (o.splitBlank && isBlank(b)) { if (cur.isNotEmpty()) { groups.add(cur); cur = ArrayList() } }
-            else cur.add(b)
-        }
-        if (cur.isNotEmpty()) groups.add(cur)
-        if (groups.isEmpty()) return emptyList()
+    fun applyFilter(b: Bitmap, f: PageFilter): Bitmap = when (f) {
+        PageFilter.GRAY -> grayscale(b).also { if (it !== b) b.recycle() }
+        PageFilter.BW -> blackWhite(b).also { if (it !== b) b.recycle() }
+        PageFilter.WHITEBOARD -> whiteboard(b).also { if (it !== b) b.recycle() }
+        else -> b
+    }
 
-        // 3. per-page processing
-        val tess = if (o.autoRotate && o.mode != ScanMode.WHITEBOARD) tessInit(ctx) else null
-        val total = groups.sumOf { it.size }
-        var done = 0
-        val processed = groups.map { g ->
-            g.flatMap { b0 ->
-                progress("process", done++, total)
-                var b = b0
-                if (tess != null) { val r = try { bestRotation(tess, b) } catch (e: Throwable) { 0 }; if (r != 0) b = rotate(b, r) }
-                var parts = listOf(b)
-                if (o.mode == ScanMode.BOOK && b.width > b.height * 1.1f) {
-                    val half = b.width / 2
-                    val left = Bitmap.createBitmap(b, 0, 0, half, b.height)
-                    val right = Bitmap.createBitmap(b, half, 0, b.width - half, b.height)
-                    parts = if (o.rtlBook) listOf(right, left) else listOf(left, right)
-                }
-                parts.map { p0 ->
-                    var p = p0
-                    if (o.mode == ScanMode.WHITEBOARD) p = whiteboard(p)
-                    p = when (o.color) { ScanColor.GRAY -> grayscale(p); ScanColor.BW -> blackWhite(p); else -> p }
-                    if (o.mode == ScanMode.ID_CARD && o.idWatermark.isNotBlank()) p = watermark(p, o.idWatermark)
-                    p
-                }
-            }
-        }
-        tess?.recycle()
+    /** Preview of a page with all corrections (small size, same code as the real processing). */
+    fun preview(ctx: Context, p: ScanPage, o: ScanOptions, maxDim: Int, skew: (Float) -> Unit = {}): Bitmap? {
+        val b = Img.decode(ctx, p.src, maxDim) ?: return null
+        val e = Enhance.apply(b, p.edit, Img.budgetPixels(), skew = skew)
+        return applyFilter(e, filterFor(p.edit, o))
+    }
 
-        // 4. build, size-limit, OCR, name, classify
-        val outputs = ArrayList<ScanOutput>()
-        processed.forEachIndexed { gi, pages ->
-            progress("pdf", gi, processed.size)
-            val tmp = File(outDir, "scan_${System.currentTimeMillis()}_$gi.pdf")
-            var q = 0.86f; var sc = 1f
-            buildPdf(pages, o, tmp, q, sc)
-            if (o.targetKb > 0) {
-                var tries = 0
-                while (tmp.length() > o.targetKb * 1024L && tries < 5) {
-                    q = max(0.35f, q - 0.14f); sc *= 0.82f; tries++
-                    buildPdf(pages, o, tmp, q, sc)
+    /**
+     * Full processing. Pages are handled one at a time from disk (never all in memory),
+     * so even the original resolution of many pages cannot run out of memory.
+     */
+    fun process(ctx: Context, pages: List<ScanPage>, o: ScanOptions, outDir: File, progress: (String, Int, Int) -> Unit): List<ScanOutput> {
+        val work = File(ctx.cacheDir, "scanwork")
+        work.deleteRecursively(); work.mkdirs()
+        try {
+            val tess = if (o.autoRotate && o.mode != ScanMode.WHITEBOARD) tessInit(ctx) else null
+            val groups = ArrayList<MutableList<File>>()
+            var cur = ArrayList<File>()
+            var first: IntArray? = null
+            var idx = 0
+            try {
+                pages.forEachIndexed { i, p ->
+                    progress("process", i, pages.size)
+                    // blank pages split documents
+                    if (o.splitBlank) {
+                        val t = Img.decode(ctx, p.src, 200)
+                        val blank = t?.let { isBlank(it).also { _ -> it.recycle() } } ?: false
+                        if (blank) { if (cur.isNotEmpty()) { groups.add(cur); cur = ArrayList() }; return@forEachIndexed }
+                    }
+                    val filter = filterFor(p.edit, o)
+                    val wm = o.mode == ScanMode.ID_CARD && o.idWatermark.isNotBlank()
+                    // lossless: an untouched JPEG goes in byte-for-byte
+                    if (o.quality == ImgQuality.LOSSLESS && p.edit.noPixelChanges() && filter == PageFilter.ORIGINAL && !wm && o.mode != ScanMode.BOOK &&
+                        Img.passThroughJpeg(ctx, p.src) != 0) {
+                        val turn = if (tess != null) Img.decode(ctx, p.src, 1000)?.let { s -> (try { bestRotation(tess, s) } catch (e: Throwable) { 0 }).also { s.recycle() } } ?: 0 else 0
+                        if (turn == 0) {
+                            val f = File(work, "p%04d.jpg".format(idx++))
+                            Img.open(ctx, p.src)?.use { s -> f.outputStream().use { s.copyTo(it) } }
+                            if (first == null) first = Img.fileSize(f)
+                            cur.add(f); return@forEachIndexed
+                        }
+                    }
+                    val budget = Img.budgetPixels()
+                    var b = Img.decode(ctx, p.src, o.quality.maxDim, budget) ?: return@forEachIndexed
+                    if (tess != null && p.edit.rot90 == 0 && p.edit.quad == null) {
+                        val r = try { bestRotation(tess, b) } catch (e: Throwable) { 0 }
+                        if (r != 0) b = Enhance.rotate90(b, r / 90)
+                    }
+                    b = Enhance.apply(b, p.edit, budget)
+                    var parts = listOf(b)
+                    if (o.mode == ScanMode.BOOK && b.width > b.height * 1.1f) {
+                        val half = b.width / 2
+                        val left = Bitmap.createBitmap(b, 0, 0, half, b.height)
+                        val right = Bitmap.createBitmap(b, half, 0, b.width - half, b.height)
+                        b.recycle()
+                        parts = if (o.rtlBook) listOf(right, left) else listOf(left, right)
+                    }
+                    for (p0 in parts) {
+                        var x = applyFilter(p0, filter)
+                        if (wm) { val y = watermark(x, o.idWatermark); x.recycle(); x = y }
+                        val lossless = filter == PageFilter.BW || o.quality == ImgQuality.LOSSLESS
+                        val f = File(work, "p%04d.%s".format(idx++, if (lossless) "png" else "jpg"))
+                        if (lossless) Img.writePng(x, f) else Img.writeJpeg(x, f, o.quality.jpeg)
+                        if (first == null) first = intArrayOf(x.width, x.height)
+                        x.recycle()
+                        cur.add(f)
+                    }
                 }
+            } finally { tess?.recycle() }
+            if (cur.isNotEmpty()) groups.add(cur)
+            if (groups.isEmpty()) return emptyList()
+
+            // build, size-limit, OCR, name, classify
+            val outputs = ArrayList<ScanOutput>()
+            groups.forEachIndexed { gi, files ->
+                progress("pdf", gi, groups.size)
+                val tmp = File(outDir, "scan_${System.currentTimeMillis()}_$gi.pdf")
+                buildPdf(files, o, tmp, null)
+                if (o.targetKb > 0) {
+                    var q = min(0.86f, o.quality.jpeg); var sc = 1f; var tries = 0
+                    while (tmp.length() > o.targetKb * 1024L && tries < 6) {
+                        sc *= 0.82f; q = max(0.35f, q - 0.12f); tries++
+                        buildPdf(files, o, tmp, q to sc)
+                    }
+                }
+                var file = tmp
+                if (o.ocr) {
+                    progress("ocr", gi, groups.size)
+                    val ocrOut = File(outDir, tmp.nameWithoutExtension + "_ocr.pdf")
+                    try { Ocr.run(ctx, tmp, ocrOut, (0 until pageCount(tmp)).toList(), false) { _, _ -> }; file = ocrOut; tmp.delete() } catch (e: Throwable) { }
+                }
+                val text = try { PdfOps.load(file).use { d -> (0 until min(d.numberOfPages, 30)).joinToString("\n") { pg -> val t = PdfOps.extractPageText(d, pg); t.logicalText(t.glyphs) } } } catch (e: Throwable) { "" }
+                val name = if (o.smartName) smartName(text, o.mode) else {
+                    SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()).let { "Scan_$it" + if (groups.size > 1) "_${gi + 1}" else "" }
+                }
+                val f0 = first ?: intArrayOf(0, 0)
+                outputs.add(ScanOutput(file, "$name.pdf", classify(text, o.mode), files.size.let { if (o.mode == ScanMode.ID_CARD) (it + 1) / 2 else it }, text, f0[0], f0[1]))
             }
-            var file = tmp
-            if (o.ocr) {
-                progress("ocr", gi, processed.size)
-                val ocrOut = File(outDir, tmp.nameWithoutExtension + "_ocr.pdf")
-                try { Ocr.run(ctx, tmp, ocrOut, (0 until pageCount(tmp)).toList(), false) { _, _ -> }; file = ocrOut; tmp.delete() } catch (e: Throwable) { }
-            }
-            val text = try { PdfOps.load(file).use { d -> (0 until min(d.numberOfPages, 30)).joinToString("\n") { p -> val t = PdfOps.extractPageText(d, p); t.logicalText(t.glyphs) } } } catch (e: Throwable) { "" }
-            val name = if (o.smartName) smartName(text, o.mode) else {
-                SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()).let { "Scan_$it" + if (processed.size > 1) "_${gi + 1}" else "" }
-            }
-            outputs.add(ScanOutput(file, "$name.pdf", classify(text, o.mode), pages.size.let { if (o.mode == ScanMode.ID_CARD) (it + 1) / 2 else it }, text))
+            return outputs
+        } finally {
+            work.deleteRecursively()
         }
-        return outputs
     }
 
     fun pageCount(f: File): Int = try { PdfOps.load(f).use { it.numberOfPages } } catch (e: Throwable) { 0 }
@@ -506,13 +585,35 @@ object ScanPipeline {
         }
     }
 
+    /** Render one page to a JPEG (used when a page is not a single picture). */
+    fun renderPage(src: File, index: Int, dpi: Int, f: File) {
+        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { r ->
+                r.openPage(index).use { pg ->
+                    var sc = dpi / 72f
+                    val px = pg.width * sc * pg.height * sc
+                    val budget = Img.budgetPixels().toFloat()
+                    if (px > budget) sc *= sqrt(budget / px)
+                    val b = Bitmap.createBitmap(max(1, (pg.width * sc).toInt()), max(1, (pg.height * sc).toInt()), Bitmap.Config.ARGB_8888)
+                    b.eraseColor(Color.WHITE)
+                    pg.render(b, null, Matrix().apply { postScale(sc, sc) }, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                    f.parentFile?.mkdirs()
+                    Img.writeJpeg(b, f, 0.95f); b.recycle()
+                }
+            }
+        }
+    }
+
     /** Render pages to JPEG files in [dir] (for "export as images"). */
     fun renderJpegs(src: File, dir: File, base: String, dpi: Int = 150): List<File> {
         val out = ArrayList<File>()
         ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             PdfRenderer(pfd).use { r ->
                 for (pi in 0 until r.pageCount) r.openPage(pi).use { pg ->
-                    val sc = min(dpi / 72f, 4000f / max(pg.width, pg.height))
+                    var sc = dpi / 72f
+                    val px = pg.width * sc * pg.height * sc
+                    val budget = Img.budgetPixels().toFloat()
+                    if (px > budget) sc *= sqrt(budget / px)
                     val b = Bitmap.createBitmap((pg.width * sc).toInt(), (pg.height * sc).toInt(), Bitmap.Config.ARGB_8888)
                     b.eraseColor(Color.WHITE)
                     pg.render(b, null, Matrix().apply { postScale(sc, sc) }, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

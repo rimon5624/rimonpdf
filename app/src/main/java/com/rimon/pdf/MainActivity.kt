@@ -5,6 +5,7 @@ package com.rimon.pdf
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.format.DateUtils
 import android.widget.Toast
@@ -90,6 +91,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == ACTION_SCAN) scan.showOptions = true
+        handleShared(intent)
     }
     private var pendingOutput: File? = null
 
@@ -118,7 +120,21 @@ class MainActivity : AppCompatActivity() {
 
     val imagesLauncher = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isEmpty()) return@registerForActivityResult
-        produce(getString(R.string.creating_pdf), "Images") { out -> PdfOps.imagesToPdf(this, uris, out) }
+        produce(getString(R.string.creating_pdf), "Images") { out -> PdfOps.imagesToPdf(this, uris, out, Prefs.imageQuality) }
+    }
+
+    val scanImagesLauncher = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> scan.openImages(uris) }
+
+    /** Pictures shared from the gallery / another app open in the scan editor. */
+    private fun handleShared(i: Intent?) {
+        if (i == null || i.type?.startsWith("image/") != true) return
+        val uris = when (i.action) {
+            Intent.ACTION_SEND -> listOfNotNull(if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> (if (Build.VERSION.SDK_INT >= 33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)) ?: emptyList<Uri>()
+            else -> emptyList()
+        }
+        i.action = null   // handled once (not again after rotation)
+        scan.openImages(uris)
     }
 
     val scanLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res -> scan.onScanResult(res) }
@@ -164,6 +180,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (locked) askUnlock()
         if (intent?.action == ACTION_SCAN) scan.showOptions = true
+        if (savedInstanceState == null) handleShared(intent)
     }
 
     fun askUnlock() {
@@ -425,6 +442,7 @@ fun HomeScreen(act: MainActivity) {
     if (settings) HomeSettings(act) { settings = false }
     if (act.scan.showOptions) ScanOptionsSheet(act.scan)
     if (act.scan.showResults) ScanResultSheet(act, act.scan)
+    act.scan.review?.let { ScanReviewScreen(it) }
     if (search) LibrarySearchDialog(act) { search = false }
     act.unlockFile?.let { f ->
         var pw by remember { mutableStateOf("") }

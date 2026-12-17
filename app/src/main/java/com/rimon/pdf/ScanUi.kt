@@ -59,6 +59,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 
 data class SavedScan(val uri: Uri, val name: String, val category: String, val pages: Int, val text: String, val local: File, val receipt: ReceiptData?)
 data class ScannedCode(val value: String, val isUrl: Boolean)
@@ -72,6 +74,9 @@ class ScanController(private val act: MainActivity) {
     var aiAnswer by mutableStateOf<String?>(null)
     var aiRunning by mutableStateOf(false)
     var faxFor by mutableStateOf<SavedScan?>(null)
+    /** Edit-before-save screen (null = closed). */
+    var review by mutableStateOf<ScanReviewState?>(null)
+    private var nameOverride: String? = null
 
     private var opts = Prefs.scanOptions()
     private val queue = ArrayDeque<ScanOutput>()
@@ -94,31 +99,89 @@ class ScanController(private val act: MainActivity) {
             .addOnFailureListener { toast(str(R.string.scanner_unavailable)) }
     }
 
-    // ---------------- 2. process ----------------
+    // ---------------- 2. review & process ----------------
     fun onScanResult(res: ActivityResult) {
         if (res.resultCode != Activity.RESULT_OK) return
         val r = GmsDocumentScanningResult.fromActivityResultIntent(res.data) ?: return
         val uris = r.pages?.map { it.imageUri } ?: emptyList()
         if (uris.isEmpty()) return
         pageImages = uris
-        process(uris)
+        nameOverride = null
+        startPages(uris.map { ScanPage(it, PageEdit.defaults(opts)) }, opts.review)
     }
 
-    private fun process(uris: List<Uri>) {
+    fun pickImages() = act.scanImagesLauncher.launch("image/*")
+
+    private fun startPages(pages: List<ScanPage>, edit: Boolean) {
+        if (edit) review = ScanReviewState(pages, opts, onDone = { done -> review = null; if (done.isNotEmpty()) process(done) }, onCancel = { review = null })
+        else process(pages)
+    }
+
+    /** Pictures from the gallery or shared from another app → the same editing + processing. They are copied first, so nothing is lost if access expires. */
+    fun openImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        opts = Prefs.scanOptions(); nameOverride = null
+        act.lifecycleScope.launch {
+            act.busy = str(R.string.working)
+            val local = withContext(Dispatchers.IO) {
+                val dir = File(act.cacheDir, "scanin").apply { deleteRecursively(); mkdirs() }
+                uris.mapIndexedNotNull { i, u ->
+                    try {
+                        val f = File(dir, "img_%03d".format(i))
+                        act.contentResolver.openInputStream(u)!!.use { inp -> FileOutputStream(f).use { inp.copyTo(it) } }
+                        Uri.fromFile(f)
+                    } catch (e: Throwable) { null }
+                }
+            }
+            act.busy = null
+            if (local.isEmpty()) { toast(str(R.string.error_generic)); return@launch }
+            pageImages = local
+            startPages(local.map { ScanPage(it, PageEdit.defaults(opts)) }, true)
+        }
+    }
+
+    /** Re-open a saved scan for editing (pictures are taken out of the PDF at their stored resolution). Saved as a new file. */
+    fun editSaved(uri: Uri, name: String) {
+        opts = Prefs.scanOptions().copy(splitBlank = false, smartName = false)
+        act.lifecycleScope.launch {
+            act.busy = str(R.string.working)
+            val files = withContext(Dispatchers.IO) {
+                try {
+                    val pdf = File(act.cacheDir, "scanedit_src.pdf")
+                    act.contentResolver.openInputStream(uri)!!.use { inp -> FileOutputStream(pdf).use { inp.copyTo(it) } }
+                    Img.extractPageImages(pdf, File(act.cacheDir, "scanedit").apply { deleteRecursively() }) { d, t -> act.runOnUiThread { act.progress = d to t } }
+                } catch (e: SecurityException) { null } catch (e: Throwable) { emptyList() }
+            }
+            act.busy = null; act.progress = null
+            when {
+                files == null -> toast(str(R.string.access_expired))
+                files.isEmpty() -> toast(str(R.string.error_generic))
+                else -> {
+                    nameOverride = name.removeSuffix(".pdf") + "_" + str(R.string.edited_suffix)
+                    pageImages = files.map { Uri.fromFile(it) }
+                    startPages(files.map { ScanPage(Uri.fromFile(it), PageEdit(autoDeskew = false, filter = PageFilter.ORIGINAL)) }, true)
+                }
+            }
+        }
+    }
+
+    private fun process(pages: List<ScanPage>) {
         saved.clear(); codes = emptyList(); aiAnswer = null
         act.lifecycleScope.launch {
             act.busy = str(R.string.scan_processing)
             try {
                 val outDir = File(act.cacheDir, "scanout").apply { mkdirs() }
-                val outs = withContext(Dispatchers.IO) {
-                    ScanPipeline.process(act, uris, opts, outDir) { stage, d, t ->
+                val outs0 = withContext(Dispatchers.IO) {
+                    ScanPipeline.process(act, pages, opts, outDir) { stage, d, t ->
                         act.runOnUiThread {
                             act.busy = when (stage) { "ocr" -> str(R.string.ocr_running); "pdf" -> str(R.string.creating_pdf); else -> str(R.string.scan_processing) }
                             act.progress = d to t
                         }
                     }
                 }.map { o -> if (Prefs.aiClassify && Prefs.geminiKey.isNotBlank() && o.text.isNotBlank() && opts.mode == ScanMode.DOCUMENT) o.copy(category = aiCategory(o.text) ?: o.category) else o }
-                codes = withContext(Dispatchers.IO) { readCodes(uris) }
+                val outs = nameOverride?.let { n -> outs0.mapIndexed { i, o -> o.copy(name = n + (if (outs0.size > 1) "_${i + 1}" else "") + ".pdf") } } ?: outs0
+                lastSize = outs.firstOrNull()?.let { it.width to it.height }
+                codes = withContext(Dispatchers.IO) { readCodes(pages.map { it.src }) }
                 act.progress = null; act.busy = null
                 if (outs.isEmpty()) { toast(str(R.string.error_generic)); return@launch }
                 queue.clear(); queue.addAll(outs)
@@ -132,10 +195,13 @@ class ScanController(private val act: MainActivity) {
                 } else askNext()
             } catch (e: Throwable) {
                 act.progress = null; act.busy = null
-                toast(e.message ?: str(R.string.error_generic))
+                toast(if (e is OutOfMemoryError) str(R.string.out_of_memory) else (e.message ?: str(R.string.error_generic)))
             }
         }
     }
+
+    /** Pixel size of the first saved page (shown in the result sheet). */
+    var lastSize by mutableStateOf<Pair<Int, Int>?>(null)
 
     private suspend fun aiCategory(text: String): String? = try {
         val ans = withContext(Dispatchers.IO) {
@@ -150,7 +216,7 @@ class ScanController(private val act: MainActivity) {
         val scanner = BarcodeScanning.getClient()
         for (u in uris) {
             try {
-                val bmp = PdfOps.decodeImage(act, u, 2000) ?: continue
+                val bmp = Img.decode(act, u, 2000) ?: continue
                 val list = Tasks.await(scanner.process(InputImage.fromBitmap(bmp, 0)))
                 list.forEach { b -> val v = b.rawValue ?: return@forEach; out[v] = ScannedCode(v, b.valueType == Barcode.TYPE_URL || v.startsWith("http")) }
             } catch (e: Throwable) { }
@@ -328,11 +394,17 @@ class ScanController(private val act: MainActivity) {
         act.lifecycleScope.launch {
             val files = withContext(Dispatchers.IO) {
                 val dir = File(act.cacheDir, "share/jpg_${System.currentTimeMillis()}")
-                ScanPipeline.renderJpegs(s.local, dir, s.name.removeSuffix(".pdf"), 200)
+                val base = s.name.removeSuffix(".pdf")
+                when (Prefs.imageQuality) {
+                    ImgQuality.NORMAL -> ScanPipeline.renderJpegs(s.local, dir, base, 200)
+                    ImgQuality.HIGH -> ScanPipeline.renderJpegs(s.local, dir, base, 300)
+                    // original page pictures, as stored (no re-rendering)
+                    else -> Img.extractPageImages(s.local, File(dir, "x")).mapIndexed { i, f -> File(dir, "${base}_p${i + 1}.${f.extension}").also { f.renameTo(it) } }
+                }
             }
             val uris = ArrayList(files.map { FileProvider.getUriForFile(act, "${act.packageName}.files", it) })
             act.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/jpeg"; putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                type = if (files.all { it.extension == "jpg" }) "image/jpeg" else "image/*"; putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }, null))
         }
     }
@@ -402,6 +474,18 @@ object ScanActions {
 @Composable
 private fun OptSwitch(label: String, v: Boolean, on: (Boolean) -> Unit) = SwitchRow(label, v, on)
 
+/** Image quality choice (scans and imported pictures). */
+@Composable
+fun QualityChips(q: ImgQuality, on: (ImgQuality) -> Unit) {
+    FlowRow {
+        listOf(ImgQuality.NORMAL to R.string.q_normal, ImgQuality.HIGH to R.string.q_high, ImgQuality.MAX to R.string.q_max, ImgQuality.LOSSLESS to R.string.q_lossless).forEach { (v, l) ->
+            FilterChip(q == v, { on(v) }, label = { Text(stringResource(l)) }); Spacer(Modifier.width(6.dp))
+        }
+    }
+    Text(stringResource(when (q) { ImgQuality.NORMAL -> R.string.q_normal_hint; ImgQuality.HIGH -> R.string.q_high_hint; ImgQuality.MAX -> R.string.q_max_hint; ImgQuality.LOSSLESS -> R.string.q_lossless_hint }),
+        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @Composable
 fun ScanOptionsSheet(c: ScanController) {
     var o by remember { mutableStateOf(Prefs.scanOptions()) }
@@ -445,6 +529,14 @@ fun ScanOptionsSheet(c: ScanController) {
                     FilterChip(o.targetKb == v, { o = o.copy(targetKb = v) }, label = { Text(stringResource(l)) }); Spacer(Modifier.width(6.dp))
                 }
             }
+            Text(stringResource(R.string.img_quality), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+            QualityChips(o.quality) { o = o.copy(quality = it) }
+            Text(stringResource(R.string.scan_fix_title), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+            OptSwitch(stringResource(R.string.scan_opt_review), o.review) { o = o.copy(review = it) }
+            OptSwitch(stringResource(R.string.review_deskew), o.autoDeskew) { o = o.copy(autoDeskew = it) }
+            OptSwitch(stringResource(R.string.review_autocrop), o.autoCrop) { o = o.copy(autoCrop = it) }
+            OptSwitch(stringResource(R.string.review_flatten), o.autoFlatten) { o = o.copy(autoFlatten = it) }
+            OptSwitch(stringResource(R.string.review_levels), o.autoEnhance) { o = o.copy(autoEnhance = it) }
             Spacer(Modifier.height(8.dp))
             OptSwitch(stringResource(R.string.scan_opt_ocr), o.ocr) { o = o.copy(ocr = it) }
             OptSwitch(stringResource(R.string.scan_opt_rotate), o.autoRotate) { o = o.copy(autoRotate = it) }
@@ -457,8 +549,11 @@ fun ScanOptionsSheet(c: ScanController) {
                 if (Prefs.scansFolder.isBlank()) stringResource(R.string.scan_save_ask) else stringResource(R.string.scan_save_folder),
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Button(onClick = { c.begin(o) }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+            Button(onClick = { c.begin(o) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Icon(Icons.Filled.DocumentScanner, null); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.start_scan))
+            }
+            OutlinedButton(onClick = { Prefs.setScanOptions(o); c.showOptions = false; c.pickImages() }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                Icon(Icons.Filled.Collections, null); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.scan_from_images))
             }
         }
     }
@@ -480,6 +575,7 @@ fun ScanResultSheet(act: MainActivity, c: ScanController) {
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.scan_done, c.saved.size), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
+            c.lastSize?.let { (w, h) -> if (w > 0) Text(stringResource(R.string.scan_res_saved, min(w, h), max(w, h), (max(w, h) / 11.69f).toInt()), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             c.saved.forEach { s ->
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                     Column(Modifier.padding(12.dp)) {
@@ -648,6 +744,12 @@ fun ScansTab(act: MainActivity) {
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null) }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.edit_scan)) }, leadingIcon = { Icon(Icons.Filled.Tune, null) },
+                            onClick = {
+                                menu = false
+                                if (locked) Lock.authenticate(act, act.getString(R.string.unlock_title)) { ok -> if (ok) act.scan.editSaved(Uri.parse(r.uri), r.name) }
+                                else act.scan.editSaved(Uri.parse(r.uri), r.name)
+                            })
                         DropdownMenuItem(text = { Text(stringResource(R.string.remove_from_list)) }, leadingIcon = { Icon(Icons.Filled.Close, null) },
                             onClick = { menu = false; Prefs.removeScan(r.uri); list = Prefs.scans() })
                     }
@@ -675,6 +777,9 @@ fun ScanSettings(act: MainActivity) {
         OutlinedButton(onClick = { act.scansFolderLauncher.launch(null) }) { Text(stringResource(R.string.choose_folder)) }
         if (folder.isNotBlank()) TextButton(onClick = { Prefs.scansFolder = ""; folder = "" }) { Text(stringResource(R.string.ask_each_time)) }
     }
+    var q by remember { mutableStateOf(Prefs.imageQuality) }
+    Text(stringResource(R.string.img_quality), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+    QualityChips(q) { q = it; Prefs.imageQuality = it }
     SwitchRow(stringResource(R.string.scans_by_category), byCat) { byCat = it; Prefs.scansByCategory = it }
     SwitchRow(stringResource(R.string.drive_auto), drive) { drive = it; Prefs.driveBackup = it }
     SwitchRow(stringResource(R.string.ai_classify), aiCls) { aiCls = it; Prefs.aiClassify = it }

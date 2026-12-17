@@ -101,6 +101,8 @@ sealed class Dlg {
 }
 
 class ViewerUi {
+    /** "Scan pages into this document": edit screen before inserting (null = closed). */
+    var scanReview by mutableStateOf<ScanReviewState?>(null)
     var barsVisible by mutableStateOf(true)
     var page by mutableStateOf(0)
     var category by mutableStateOf(Category.VIEW)
@@ -441,10 +443,23 @@ class ViewerActivity : AppCompatActivity() {
     fun placeImage(uri: Uri, page: Int, at: PointF) {
         lifecycleScope.launch {
             val f = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val bmp = PdfOps.decodeImage(this@ViewerActivity, uri, 1800) ?: return@withContext null
-                val out = File(filesDir, "images/${System.currentTimeMillis()}.png").apply { parentFile?.mkdirs() }
-                FileOutputStream(out).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-                Triple(out, bmp.width, bmp.height)
+                // quality setting: lossless keeps an untouched JPEG byte-for-byte; otherwise decoded at the chosen resolution
+                val q = Prefs.imageQuality
+                val ts = System.currentTimeMillis()
+                try {
+                    if (q == ImgQuality.LOSSLESS && Img.passThroughJpeg(this@ViewerActivity, uri) != 0) {
+                        val out = File(filesDir, "images/$ts.jpg").apply { parentFile?.mkdirs() }
+                        contentResolver.openInputStream(uri)!!.use { i -> FileOutputStream(out).use { i.copyTo(it) } }
+                        val sz = Img.fileSize(out)
+                        Triple(out, sz[0], sz[1])
+                    } else {
+                        val bmp = Img.decode(this@ViewerActivity, uri, if (q == ImgQuality.NORMAL) 1800 else q.maxDim) ?: return@withContext null
+                        val png = bmp.hasAlpha() || q == ImgQuality.LOSSLESS
+                        val out = File(filesDir, "images/$ts.${if (png) "png" else "jpg"}").apply { parentFile?.mkdirs() }
+                        if (png) Img.writePng(bmp, out) else Img.writeJpeg(bmp, out, q.jpeg)
+                        Triple(out, bmp.width, bmp.height).also { bmp.recycle() }
+                    }
+                } catch (e: Throwable) { null }
             } ?: run { toast(R.string.error_generic); return@launch }
             val pw = session.engine?.pageSizes?.getOrNull(page)?.width ?: 600f
             val w = min(pw * 0.6f, f.second.toFloat()); val h = w * f.third / f.second
@@ -560,21 +575,31 @@ class ViewerActivity : AppCompatActivity() {
     fun exportImages(pages: List<Int>, png: Boolean, dpi: Int) { pendingImages = Triple(pages, png, dpi); treeLauncher.launch(null) }
 
     // ---- scan pages into this document ----
+    // Pages come back as images (not Google's ready PDF), so the quality setting, the automatic corrections
+    // and the edit screen apply exactly like a normal scan.
     private val scanInsertLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         if (res.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
-        val pdf = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(res.data)?.pdf?.uri ?: return@registerForActivityResult
-        val tmp = File(cacheDir, "scanins_${System.currentTimeMillis()}.pdf")
-        try {
-            contentResolver.openInputStream(pdf)!!.use { i -> FileOutputStream(tmp).use { i.copyTo(it) } }
-            val after = ui.page
-            session.fileOp(getString(R.string.working), true, { s, d -> ScanPipeline.insertAfter(s, tmp, after, d) }) { toast(R.string.pages_inserted) }
-        } catch (e: Exception) { toast(R.string.error_generic) }
+        val uris = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(res.data)?.pages?.map { it.imageUri }
+        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        val o = Prefs.scanOptions().copy(mode = ScanMode.DOCUMENT, splitBlank = false, smartName = false, dateStamp = false)
+        val pages = uris.map { ScanPage(it, PageEdit.defaults(o)) }
+        if (o.review) ui.scanReview = ScanReviewState(pages, o, onDone = { done -> ui.scanReview = null; if (done.isNotEmpty()) insertScanned(done, o) }, onCancel = { ui.scanReview = null })
+        else insertScanned(pages, o)
+    }
+
+    private fun insertScanned(pages: List<ScanPage>, o: ScanOptions) {
+        val after = ui.page
+        session.fileOp(getString(R.string.scan_processing), true, { s, d ->
+            val outs = ScanPipeline.process(this, pages, o, File(cacheDir, "scanout").apply { mkdirs() }) { _, _, _ -> }
+            val f = outs.firstOrNull()?.file ?: throw java.io.IOException("scan")
+            try { ScanPipeline.insertAfter(s, f, after, d) } finally { f.delete() }
+        }) { toast(R.string.pages_inserted) }
     }
 
     fun scanIntoDocument() {
         val o = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
             .setGalleryImportAllowed(true)
-            .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+            .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
             .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_FULL).build()
         com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(o).getStartScanIntent(this)
             .addOnSuccessListener { scanInsertLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(it).build()) }
@@ -920,6 +945,7 @@ fun ViewerScreen(act: ViewerActivity) {
             confirmButton = { TextButton(onClick = { s.error = null; if (s.engine == null) act.finish() }) { Text(stringResource(R.string.ok)) } })
     }
     ViewerDialogs(act)
+    act.ui.scanReview?.let { ScanReviewScreen(it) }
 }
 
 @Composable

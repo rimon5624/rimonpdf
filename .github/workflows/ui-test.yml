@@ -54,6 +54,9 @@ jobs:
           disable-animations: false
           script: echo "snapshot ready"
 
+      - name: Test tools (image generation, PDF analysis)
+        run: pip install --quiet pillow pypdf
+
       - name: Run UI scenario (Hebrew, 3-button nav, light + dark)
         uses: reactivecircus/android-emulator-runner@v2
         with:

@@ -101,7 +101,7 @@ object AnnotPainter {
             }
             is Annot.Note -> drawNoteIcon(c, a.at.x, a.at.y, a.color, p)
             is Annot.Image -> {
-                val bmp = images.get(a.imagePath) ?: BitmapFactory.decodeFile(a.imagePath)?.also { images.put(a.imagePath, it) }
+                val bmp = images.get(a.imagePath) ?: Img.decodeForDisplay(a.imagePath, 1600)?.also { images.put(a.imagePath, it) }
                 if (bmp != null) {
                     val bp = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
                     c.drawBitmap(bmp, null, a.rect, bp)

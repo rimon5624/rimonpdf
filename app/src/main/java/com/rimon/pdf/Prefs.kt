@@ -181,14 +181,24 @@ object Prefs {
             targetKb = o.optInt("kb", d.targetKb), ocr = o.optBoolean("ocr", d.ocr), autoRotate = o.optBoolean("rot", d.autoRotate),
             smartName = o.optBoolean("name", d.smartName), dateStamp = o.optBoolean("stamp", d.dateStamp),
             splitBlank = o.optBoolean("split", d.splitBlank), protectIds = o.optBoolean("protect", d.protectIds),
-            idWatermark = o.optString("wm", d.idWatermark), rtlBook = o.optBoolean("rtl", d.rtlBook)
+            idWatermark = o.optString("wm", d.idWatermark), rtlBook = o.optBoolean("rtl", d.rtlBook),
+            quality = imageQuality,
+            autoDeskew = o.optBoolean("deskew", d.autoDeskew), autoFlatten = o.optBoolean("flatten", d.autoFlatten),
+            autoEnhance = o.optBoolean("enhance", d.autoEnhance), autoCrop = o.optBoolean("crop", d.autoCrop),
+            review = o.optBoolean("review", d.review)
         )
     }
     fun setScanOptions(o: com.rimon.pdf.pdf.ScanOptions) = sp.edit().putString("scan_opts", JSONObject().apply {
         put("mode", o.mode.name); put("color", o.color.name); put("kb", o.targetKb); put("ocr", o.ocr); put("rot", o.autoRotate)
         put("name", o.smartName); put("stamp", o.dateStamp); put("split", o.splitBlank); put("protect", o.protectIds)
         put("wm", o.idWatermark); put("rtl", o.rtlBook)
-    }.toString()).apply()
+        put("deskew", o.autoDeskew); put("flatten", o.autoFlatten); put("enhance", o.autoEnhance); put("crop", o.autoCrop); put("review", o.review)
+    }.toString()).apply().also { imageQuality = o.quality }
+
+    /** Quality for scans and imported pictures (one setting for the whole app). */
+    var imageQuality: com.rimon.pdf.pdf.ImgQuality
+        get() = runCatching { com.rimon.pdf.pdf.ImgQuality.valueOf(sp.getString("img_quality", "NORMAL")!!) }.getOrDefault(com.rimon.pdf.pdf.ImgQuality.NORMAL)
+        set(v) = sp.edit().putString("img_quality", v.name).apply()
 
     /** Fixed scans folder (SAF tree URI) or "" = ask every time. */
     var scansFolder: String

@@ -436,8 +436,11 @@ object PdfOps {
                 return a
             }
             is Annot.Image -> {
-                val bmp = BitmapFactory.decodeFile(an.imagePath) ?: return null
-                val img: PDImageXObject = LosslessFactory.createFromImage(doc, bmp)
+                // JPEG files go in as they are (no re-encoding); PNG (signatures, edited pictures) losslessly
+                val img: PDImageXObject = try { val fi = File(an.imagePath); if (fi.name.endsWith(".jpg")) Img.embedFile(doc, fi) else PDImageXObject.createFromFileByExtension(fi, doc) } catch (e: Throwable) {
+                    val bmp = Img.decodeForDisplay(an.imagePath, 4096) ?: return null
+                    LosslessFactory.createFromImage(doc, bmp)
+                }
                 val a = newMarkup("Stamp")
                 stamp(a, page, null, if (an.isSignature) "Signature" else "Image")
                 a.cosObject.setName(COSName.NAME, if (an.isSignature) "SignHere" else "Image")
@@ -778,22 +781,24 @@ object PdfOps {
         }
     } catch (e: Throwable) { null }
 
-    fun imagesToPdf(ctx: Context, uris: List<Uri>, dst: File) {
-        PDDocument().use { doc ->
+    /** Pictures → PDF. The quality setting decides the resolution; "lossless" puts untouched JPEGs in byte-for-byte. */
+    fun imagesToPdf(ctx: Context, uris: List<Uri>, dst: File, q: ImgQuality = ImgQuality.NORMAL) {
+        val tmpDir = File(dst.parentFile, "pdfbox_tmp").apply { mkdirs() }
+        PDDocument(com.tom_roush.pdfbox.io.MemoryUsageSetting.setupMixed(24L * 1024 * 1024).setTempDir(tmpDir)).use { doc ->
             for (u in uris) {
-                val bmp0 = decodeImage(ctx, u, 2400) ?: continue
-                val bmp = if (bmp0.config != Bitmap.Config.ARGB_8888) bmp0.copy(Bitmap.Config.ARGB_8888, false) else bmp0
-                val landscape = bmp.width > bmp.height
+                val img = try { Img.embedUri(doc, ctx, u, q) } catch (e: OutOfMemoryError) { System.gc(); null } ?: continue
+                val iw = img.width.toFloat(); val ih = img.height.toFloat()
+                val landscape = iw > ih
                 val pw = if (landscape) 842f else 595f; val ph = if (landscape) 595f else 842f
                 val page = PDPage(PDRectangle(pw, ph)); doc.addPage(page)
-                val img = JPEGFactory.createFromImage(doc, bmp, 0.88f)
                 val m = 18f
-                val sc = min((pw - 2 * m) / bmp.width, (ph - 2 * m) / bmp.height)
-                val w = bmp.width * sc; val h = bmp.height * sc
+                val sc = min((pw - 2 * m) / iw, (ph - 2 * m) / ih)
+                val w = iw * sc; val h = ih * sc
                 PDPageContentStream(doc, page).use { cs -> cs.drawImage(img, (pw - w) / 2, (ph - h) / 2, w, h) }
             }
             dst.parentFile?.mkdirs(); doc.save(dst)
         }
+        tmpDir.deleteRecursively()
     }
 
     // ------------------------------------------------------------------
