@@ -44,17 +44,19 @@ object ScanMath {
      */
     fun detectSkew(g: ByteArray, w: Int, h: Int, maxDeg: Float = 10f): Float {
         if (w < 40 || h < 40) return 0f
-        val th = min(otsu(g), 160)
-        // dark pixels, skipping a 4% border (page edges / shadows)
+        val th = min(otsu(g), 200)
+        // bottom edges of dark strokes (dark pixel with a bright pixel 2 rows below): text baselines and
+        // paper edges, but not the inside of a dark desk/background. Skips a 4% border.
         val mx = w / 25; val my = h / 25
+        fun edge(x: Int, y: Int) = u(g[y * w + x]) < th && u(g[(y + 2) * w + x]) >= th
         var count = 0
-        for (y in my until h - my) for (x in mx until w - mx) if (u(g[y * w + x]) < th) count++
+        for (y in my until h - my - 2) for (x in mx until w - mx) if (edge(x, y)) count++
         val inner = (w - 2 * mx) * (h - 2 * my)
-        if (count < inner * 0.002 || count > inner * 0.40) return 0f
+        if (count < inner * 0.0005 || count > inner * 0.25) return 0f
         val stride = max(1, count / 80_000)
         val xs = IntArray(count / stride + 1); val ys = IntArray(count / stride + 1)
         var n = 0; var k = 0
-        for (y in my until h - my) for (x in mx until w - mx) if (u(g[y * w + x]) < th) {
+        for (y in my until h - my - 2) for (x in mx until w - mx) if (edge(x, y)) {
             if (k++ % stride == 0 && n < xs.size) { xs[n] = x; ys[n] = y; n++ }
         }
         val bins = w + h + 2

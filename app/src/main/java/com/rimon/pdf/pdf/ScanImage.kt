@@ -350,9 +350,10 @@ object Enhance {
                 val y = y0 + yy
                 for (x in 0 until w) {
                     val i = yy * w + x; val c = buf[i]
-                    val fr = 245f / max(40, ScanMath.sample(bgR, gw, gh, x, y, w, h))
-                    val fg = 245f / max(40, ScanMath.sample(bgG, gw, gh, x, y, w, h))
-                    val fb = 245f / max(40, ScanMath.sample(bgB, gw, gh, x, y, w, h))
+                    // gain capped at 1.9x: real shadows on paper are evened out, a dark desk around the page is not blown up
+                    val fr = min(1.9f, 245f / max(40, ScanMath.sample(bgR, gw, gh, x, y, w, h)))
+                    val fg = min(1.9f, 245f / max(40, ScanMath.sample(bgG, gw, gh, x, y, w, h)))
+                    val fb = min(1.9f, 245f / max(40, ScanMath.sample(bgB, gw, gh, x, y, w, h)))
                     val rr = min(255, (((c shr 16) and 0xFF) * fr).toInt()); val gg = min(255, (((c shr 8) and 0xFF) * fg).toInt()); val bb = min(255, ((c and 0xFF) * fb).toInt())
                     buf[i] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
                 }
