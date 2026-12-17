@@ -315,9 +315,9 @@ def pick_in_system_picker(name):
             sh(f"input tap {hit[0]} {hit[1]}"); time.sleep(2)
         else:
             log("  !! picture not found in picker")
-    for lb in ("Add", "ADD", "Done", "DONE", "Select", "SELECT", "הוספה"):
-        if find(lb, exact=True):
-            tap(lb, exact=True, wait=2); break
+    for lb in ("Add (", "Add", "ADD", "Done", "DONE", "Select", "SELECT", "הוספה"):
+        if find(lb):
+            tap(lb, wait=2); break
 
 
 def pull_newest_doc(tag):
@@ -360,7 +360,7 @@ def images_tests():
     # insert a picture into an open document: single-picture editor
     set_prefs("HIGH", {"review": True})
     open_viewer()
-    if tap("סימון", exact=True) and tap("תמונה", exact=True, wait=2):
+    if tap("חתימה ומילוי", exact=True) and tap("תמונה", exact=True, wait=2):
         sh("input tap 540 1100"); time.sleep(2)
         pick_in_system_picker("tilted.jpg")
         got = wait_for(["חזרה למקור"], 40)
