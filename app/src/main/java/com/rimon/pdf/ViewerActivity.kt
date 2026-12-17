@@ -174,7 +174,22 @@ class ViewerActivity : AppCompatActivity() {
     private val imageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val at = ui.pendingImageAt
         ui.pendingImageAt = null
-        if (uri != null && at != null) placeImage(uri, at.first, at.second)
+        if (uri == null || at == null) return@registerForActivityResult
+        if (!Prefs.editImages) { placeImage(ScanPage(uri, PageEdit.ORIGINAL), at.first, at.second); return@registerForActivityResult }
+        lifecycleScope.launch {
+            val local = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val f = File(cacheDir, "imgin/img_${System.currentTimeMillis()}").apply { parentFile?.mkdirs() }
+                    contentResolver.openInputStream(uri)!!.use { i -> FileOutputStream(f).use { i.copyTo(it) } }
+                    Uri.fromFile(f)
+                } catch (e: Throwable) { null }
+            } ?: run { toast(R.string.error_generic); return@launch }
+            ui.scanReview = ScanReviewState(
+                listOf(ScanPage(local, PageEdit.ORIGINAL)), ScanOptions(quality = Prefs.imageQuality),
+                onDone = { done -> ui.scanReview = null; done.firstOrNull()?.let { placeImage(it, at.first, at.second) } },
+                onCancel = { ui.scanReview = null }, title = R.string.review_title_image, imagesMode = true, single = true
+            )
+        }
     }
 
     private val appendLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -440,21 +455,25 @@ class ViewerActivity : AppCompatActivity() {
         ui.pendingStamp = text to color
     }
 
-    fun placeImage(uri: Uri, page: Int, at: PointF) {
+    fun placeImage(p: ScanPage, page: Int, at: PointF) {
+        val uri = p.src
+        val untouched = p.edit.noPixelChanges() && (p.edit.filter == PageFilter.ORIGINAL || p.edit.filter == PageFilter.AUTO)
         lifecycleScope.launch {
             val f = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 // quality setting: lossless keeps an untouched JPEG byte-for-byte; otherwise decoded at the chosen resolution
                 val q = Prefs.imageQuality
                 val ts = System.currentTimeMillis()
                 try {
-                    if (q == ImgQuality.LOSSLESS && Img.passThroughJpeg(this@ViewerActivity, uri) != 0) {
+                    if (untouched && q == ImgQuality.LOSSLESS && Img.passThroughJpeg(this@ViewerActivity, uri) != 0) {
                         val out = File(filesDir, "images/$ts.jpg").apply { parentFile?.mkdirs() }
                         contentResolver.openInputStream(uri)!!.use { i -> FileOutputStream(out).use { i.copyTo(it) } }
                         val sz = Img.fileSize(out)
                         Triple(out, sz[0], sz[1])
                     } else {
-                        val bmp = Img.decode(this@ViewerActivity, uri, if (q == ImgQuality.NORMAL) 1800 else q.maxDim) ?: return@withContext null
-                        val png = bmp.hasAlpha() || q == ImgQuality.LOSSLESS
+                        val md = if (q == ImgQuality.NORMAL) 1800 else q.maxDim
+                        val bmp = (if (untouched) Img.decode(this@ViewerActivity, uri, md)
+                            else ScanPipeline.editedBitmap(this@ViewerActivity, p, ScanOptions(quality = q), md)) ?: return@withContext null
+                        val png = bmp.hasAlpha() || q == ImgQuality.LOSSLESS || p.edit.filter == PageFilter.BW
                         val out = File(filesDir, "images/$ts.${if (png) "png" else "jpg"}").apply { parentFile?.mkdirs() }
                         if (png) Img.writePng(bmp, out) else Img.writeJpeg(bmp, out, q.jpeg)
                         Triple(out, bmp.width, bmp.height).also { bmp.recycle() }

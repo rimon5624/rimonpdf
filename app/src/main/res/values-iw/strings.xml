@@ -540,4 +540,7 @@
     <string name="edited_suffix">ערוך</string>
     <string name="out_of_memory">אין מספיק זיכרון לרזולוציה הזו. נסו איכות \"גבוהה\".</string>
     <string name="share_to_scan">סריקה ועריכה ב-RimonPDF</string>
+    <string name="review_title_images">עריכת תמונות · %1$d מתוך %2$d</string>
+    <string name="review_title_image">עריכת תמונה</string>
+    <string name="edit_images_setting">עריכת תמונות לפני יצירת PDF או הוספה למסמך</string>
 </resources>

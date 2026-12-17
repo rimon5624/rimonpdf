@@ -58,7 +58,14 @@ import kotlinx.coroutines.withContext
 import kotlin.math.*
 
 /** State of the "edit scan before saving" screen. */
-class ScanReviewState(initial: List<ScanPage>, val opts: ScanOptions, val onDone: (List<ScanPage>) -> Unit, val onCancel: () -> Unit = {}) {
+class ScanReviewState(
+    initial: List<ScanPage>, val opts: ScanOptions, val onDone: (List<ScanPage>) -> Unit, val onCancel: () -> Unit = {},
+    val title: Int = R.string.review_title,
+    /** Pictures (not a scan): no "as scan setting" filter; auto enhance keeps the chosen filter. */
+    val imagesMode: Boolean = false,
+    /** One picture: no page strip, ordering or "apply to all". */
+    val single: Boolean = false
+) {
     val pages = mutableStateListOf<ScanPage>().apply { addAll(initial) }
     var index by mutableIntStateOf(0)
     var crop by mutableStateOf(false)
@@ -80,7 +87,7 @@ fun ScanReviewScreen(s: ScanReviewState) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { askCancel = true }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.review_title, s.index + 1, s.pages.size), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(stringResource(s.title, s.index + 1, s.pages.size), fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         ResolutionLine(page, s.opts)
                     }
                     Button(onClick = { s.onDone(s.pages.toList()) }, contentPadding = PaddingValues(horizontal = 14.dp)) {
@@ -100,8 +107,7 @@ fun ScanReviewScreen(s: ScanReviewState) {
                 Column(Modifier.fillMaxWidth().heightIn(max = 250.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp)) {
                     if (s.crop) CropControls(s) else FixControls(s)
                 }
-                HorizontalDivider()
-                Thumbs(s)
+                if (!s.single) { HorizontalDivider(); Thumbs(s) } else Spacer(Modifier.height(6.dp))
             }
         }
     }
@@ -160,19 +166,19 @@ private var lastSkew by mutableFloatStateOf(0f)
 private fun FixControls(s: ScanReviewState) {
     val e = s.cur.edit
     FlowRow(verticalArrangement = Arrangement.Center) {
-        AssistChip(onClick = { s.update(PageEdit.auto(e)) }, label = { Text(stringResource(R.string.review_auto)) },
+        AssistChip(onClick = { s.update(PageEdit.auto(e).let { if (s.imagesMode) it.copy(filter = e.filter) else it }) }, label = { Text(stringResource(R.string.review_auto)) },
             leadingIcon = { Icon(Icons.Filled.AutoFixHigh, null, Modifier.size(18.dp)) }, modifier = Modifier.padding(end = 6.dp))
         AssistChip(onClick = { s.update(PageEdit.ORIGINAL) }, label = { Text(stringResource(R.string.review_original)) },
             leadingIcon = { Icon(Icons.Filled.SettingsBackupRestore, null, Modifier.size(18.dp)) }, modifier = Modifier.padding(end = 6.dp))
-        if (s.pages.size > 1) AssistChip(onClick = {
+        if (s.pages.size > 1 && !s.single) AssistChip(onClick = {
             val src = e
             for (i in s.pages.indices) s.pages[i] = s.pages[i].copy(edit = src.adjustmentsOnly(s.pages[i].edit))
         }, label = { Text(stringResource(R.string.review_apply_all)) }, leadingIcon = { Icon(Icons.Filled.DoneAll, null, Modifier.size(18.dp)) })
     }
     Text(stringResource(R.string.review_filter), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
     Row(Modifier.horizontalScroll(rememberScrollState())) {
-        listOf(PageFilter.AUTO to R.string.f_auto, PageFilter.ORIGINAL to R.string.f_original, PageFilter.GRAY to R.string.color_gray,
-            PageFilter.BW to R.string.color_bw, PageFilter.WHITEBOARD to R.string.mode_board).forEach { (f, l) ->
+        (if (s.imagesMode) emptyList() else listOf(PageFilter.AUTO to R.string.f_auto)).plus(listOf(PageFilter.ORIGINAL to R.string.f_original, PageFilter.GRAY to R.string.color_gray,
+            PageFilter.BW to R.string.color_bw, PageFilter.WHITEBOARD to R.string.mode_board)).forEach { (f, l) ->
             FilterChip(e.filter == f, { s.update(e.copy(filter = f)) }, label = { Text(stringResource(l)) }); Spacer(Modifier.width(6.dp))
         }
     }

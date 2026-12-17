@@ -541,4 +541,7 @@
     <string name="edited_suffix">edited</string>
     <string name="out_of_memory">Not enough memory for this resolution. Try \"High\" quality.</string>
     <string name="share_to_scan">Scan &amp; edit in RimonPDF</string>
+    <string name="review_title_images">Edit pictures · %1$d of %2$d</string>
+    <string name="review_title_image">Edit picture</string>
+    <string name="edit_images_setting">Edit pictures before creating a PDF or inserting them</string>
 </resources>

@@ -195,6 +195,11 @@ object Prefs {
         put("deskew", o.autoDeskew); put("flatten", o.autoFlatten); put("enhance", o.autoEnhance); put("crop", o.autoCrop); put("review", o.review)
     }.toString()).apply().also { imageQuality = o.quality }
 
+    /** Open the edit screen before turning pictures into a PDF / placing a picture in a document. */
+    var editImages: Boolean
+        get() = sp.getBoolean("edit_images", true)
+        set(v) = sp.edit().putBoolean("edit_images", v).apply()
+
     /** Quality for scans and imported pictures (one setting for the whole app). */
     var imageQuality: com.rimon.pdf.pdf.ImgQuality
         get() = runCatching { com.rimon.pdf.pdf.ImgQuality.valueOf(sp.getString("img_quality", "NORMAL")!!) }.getOrDefault(com.rimon.pdf.pdf.ImgQuality.NORMAL)

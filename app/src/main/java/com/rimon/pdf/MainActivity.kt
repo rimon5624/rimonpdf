@@ -47,6 +47,9 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.rimon.pdf.pdf.PdfOps
+import com.rimon.pdf.pdf.ScanPage
+import com.rimon.pdf.pdf.PageEdit
+import com.rimon.pdf.pdf.ScanOptions
 import com.rimon.pdf.pdf.PdfTools
 import com.rimon.pdf.pdf.Security
 import androidx.core.content.FileProvider
@@ -120,7 +123,22 @@ class MainActivity : AppCompatActivity() {
 
     val imagesLauncher = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isEmpty()) return@registerForActivityResult
-        produce(getString(R.string.creating_pdf), "Images") { out -> PdfOps.imagesToPdf(this, uris, out, Prefs.imageQuality) }
+        val q = Prefs.imageQuality
+        if (!Prefs.editImages) {
+            produce(getString(R.string.creating_pdf), "Images") { out -> PdfOps.imagesToPdf(this, uris, out, q) }
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            busy = getString(R.string.working)
+            val local = scan.copyToCache(uris, "imgin")
+            busy = null
+            if (local.isEmpty()) { toast(R.string.error_generic); return@launch }
+            scan.review = ScanReviewState(
+                local.map { ScanPage(it, PageEdit.ORIGINAL) }, ScanOptions(quality = q),
+                onDone = { done -> scan.review = null; if (done.isNotEmpty()) produce(getString(R.string.creating_pdf), "Images") { out -> PdfOps.imagesToPdfEdited(this@MainActivity, done, out, q) } },
+                onCancel = { scan.review = null }, title = R.string.review_title_images, imagesMode = true
+            )
+        }
     }
 
     val scanImagesLauncher = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> scan.openImages(uris) }

@@ -296,6 +296,85 @@ def scan_tests():
     log("  memory: " + sh(f"dumpsys meminfo {PKG} | grep -E 'TOTAL PSS|Java Heap|Native Heap' | head -3").replace("\n", " | "))
 
 
+def pick_in_system_picker(name):
+    """Choose a picture in the system picker (Documents UI or Photo picker)."""
+    time.sleep(3)
+    shot(f"picker_{name}")
+    for lb in (name, name.split(".")[0]):
+        if tap(lb, wait=2):
+            break
+    else:
+        root = dump()
+        hit = None
+        if root is not None:
+            for n in root.iter("node"):
+                d = (n.get("content-desc") or "") + " " + (n.get("text") or "")
+                if re.search(r"Photo|Image|tilted|jpg", d) and bounds(n):
+                    hit = bounds(n); break
+        if hit:
+            sh(f"input tap {hit[0]} {hit[1]}"); time.sleep(2)
+        else:
+            log("  !! picture not found in picker")
+    for lb in ("Add", "ADD", "Done", "DONE", "Select", "SELECT", "הוספה"):
+        if find(lb, exact=True):
+            tap(lb, exact=True, wait=2); break
+
+
+def pull_newest_doc(tag):
+    lst = sh(f"run-as {PKG} sh -c 'ls -t files/docs/*.pdf'").split()
+    log(f"  docs: {lst[:3]}")
+    if lst:
+        sh(f"run-as {PKG} cat '{lst[0]}' > /data/local/tmp/{tag}.pdf")
+        adb("pull", f"/data/local/tmp/{tag}.pdf", os.path.join(OUT, f"{tag}.pdf"))
+        analyze(os.path.join(OUT, f"{tag}.pdf"), tag)
+
+
+def images_tests():
+    log("== pictures to PDF / insert picture (edit screen)")
+    make_images()
+    import hashlib
+    log(f"  tilted.jpg md5={hashlib.md5(open('/tmp/tilted.jpg','rb').read()).hexdigest()[:10]}")
+    adb("push", "/tmp/tilted.jpg", "/sdcard/Download/tilted.jpg")
+    adb("push", "/tmp/tilted.jpg", "/sdcard/Pictures/tilted.jpg")
+    sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/tilted.jpg")
+    sh("content call --uri content://media/ --method scan_volume --arg external_primary")
+    time.sleep(3)
+    sh(f"cmd uimode night no")
+    for case in ("untouched", "auto"):
+        set_prefs("LOSSLESS", {"review": True})
+        sh(f"run-as {PKG} rm -rf files/docs")
+        sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(3)
+        if not tap("תמונות ל-PDF", exact=True, wait=2):
+            log("  !! images-to-PDF button not found"); continue
+        pick_in_system_picker("tilted.jpg")
+        got = wait_for(["חזרה למקור"], 40)
+        log(f"  [{case}] edit screen: {got}")
+        time.sleep(4); shot(f"light_30_images_{case}")
+        if case == "auto":
+            tap("שיפור אוטומטי", exact=True, wait=7); shot("light_31_images_auto")
+        tap("שמירה", exact=True, wait=2)
+        wait_for(["SAVE", "Save"], 120); time.sleep(2); shot(f"light_32_images_{case}_saveas")
+        back(2)
+        pull_newest_doc(f"images_{case}")
+
+    # insert a picture into an open document: single-picture editor
+    set_prefs("HIGH", {"review": True})
+    open_viewer()
+    if tap("סימון", exact=True) and tap("תמונה", exact=True, wait=2):
+        sh("input tap 540 1100"); time.sleep(2)
+        pick_in_system_picker("tilted.jpg")
+        got = wait_for(["חזרה למקור"], 40)
+        log(f"  insert picture edit screen: {got}")
+        time.sleep(4); shot("light_33_insert_edit"); windows("light_33_insert_edit")
+        if tap("חיתוך ופרספקטיבה", exact=True, wait=4) and tap("זיהוי גבולות", exact=True, wait=5):
+            shot("light_34_insert_crop")
+        tap("שמירה", exact=True, wait=6)
+        shot("light_35_insert_placed")
+        log("  images in app: " + sh(f"run-as {PKG} ls -l files/images").replace("\n", " | "))
+    else:
+        log("  !! image tool not reached")
+
+
 def open_viewer():
     sh(f"am force-stop {PKG}")
     sh(f"am start -W -a android.intent.action.VIEW -t application/pdf "
@@ -356,6 +435,10 @@ if __name__ == "__main__":
     t0 = time.time()
     try:
         setup()
+        try:
+            images_tests()
+        except Exception as e:
+            log(f"!! images tests error: {e}")
         try:
             scan_tests()
         except Exception as e:

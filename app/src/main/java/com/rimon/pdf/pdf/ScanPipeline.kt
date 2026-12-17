@@ -384,6 +384,18 @@ object ScanPipeline {
         else -> b
     }
 
+    /**
+     * A page with all its corrections at [maxDim] (0 = original). If memory runs out it retries smaller
+     * instead of crashing; null only when even that fails.
+     */
+    fun editedBitmap(ctx: Context, p: ScanPage, o: ScanOptions, maxDim: Int): Bitmap? {
+        for (md in listOf(maxDim, 2600, 1600)) {
+            if (maxDim in 1..md && md != maxDim) continue
+            try { return preview(ctx, p, o, md) } catch (e: OutOfMemoryError) { System.gc() }
+        }
+        return null
+    }
+
     /** Preview of a page with all corrections (small size, same code as the real processing). */
     fun preview(ctx: Context, p: ScanPage, o: ScanOptions, maxDim: Int, skew: (Float) -> Unit = {}): Bitmap? {
         val b = Img.decode(ctx, p.src, maxDim) ?: return null
@@ -426,14 +438,23 @@ object ScanPipeline {
                             cur.add(f); return@forEachIndexed
                         }
                     }
-                    val budget = Img.budgetPixels()
-                    var b = Img.decode(ctx, p.src, o.quality.maxDim, budget) ?: return@forEachIndexed
-                    if (tess != null && p.edit.rot90 == 0 && p.edit.quad == null) {
-                        val r = try { bestRotation(tess, b) } catch (e: Throwable) { 0 }
-                        if (r != 0) b = Enhance.rotate90(b, r / 90)
+                    // decode + correct; on OutOfMemoryError retry at a smaller size instead of crashing
+                    fun load(maxDim: Int): Bitmap? {
+                        val budget = Img.budgetPixels()
+                        var b = Img.decode(ctx, p.src, maxDim, budget) ?: return null
+                        if (tess != null && p.edit.rot90 == 0 && p.edit.quad == null) {
+                            val r = try { bestRotation(tess, b) } catch (e: Throwable) { 0 }
+                            if (r != 0) b = Enhance.rotate90(b, r / 90)
+                        }
+                        return Enhance.apply(b, p.edit, budget)
                     }
-                    b = Enhance.apply(b, p.edit, budget)
-                    var parts = listOf(b)
+                    var b: Bitmap? = null
+                    for (md in listOf(o.quality.maxDim, 2600, 1600)) {
+                        if (o.quality.maxDim in 1..md && md != o.quality.maxDim) continue
+                        try { b = load(md); break } catch (e: OutOfMemoryError) { System.gc() }
+                    }
+                    if (b == null) return@forEachIndexed
+                    var parts = listOf(b!!)
                     if (o.mode == ScanMode.BOOK && b.width > b.height * 1.1f) {
                         val half = b.width / 2
                         val left = Bitmap.createBitmap(b, 0, 0, half, b.height)

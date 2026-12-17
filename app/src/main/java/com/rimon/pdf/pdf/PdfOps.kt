@@ -781,6 +781,34 @@ object PdfOps {
         }
     } catch (e: Throwable) { null }
 
+    /** Edited pictures → PDF: unchanged pictures go in like [imagesToPdf]; edited ones are rendered one at a time. */
+    fun imagesToPdfEdited(ctx: Context, pages: List<ScanPage>, dst: File, q: ImgQuality) {
+        val o = ScanOptions(quality = q)
+        val tmpDir = File(dst.parentFile, "pdfbox_tmp").apply { mkdirs() }
+        PDDocument(com.tom_roush.pdfbox.io.MemoryUsageSetting.setupMixed(24L * 1024 * 1024).setTempDir(tmpDir)).use { doc ->
+            for (p in pages) {
+                val untouched = p.edit.noPixelChanges() && (p.edit.filter == PageFilter.ORIGINAL || p.edit.filter == PageFilter.AUTO)
+                val img = try {
+                    if (untouched) Img.embedUri(doc, ctx, p.src, q)
+                    else ScanPipeline.editedBitmap(ctx, p, o, q.maxDim)?.let { b ->
+                        try { Img.embedBitmap(doc, b, q, lossless = p.edit.filter == PageFilter.BW) } finally { b.recycle() }
+                    }
+                } catch (e: OutOfMemoryError) { System.gc(); null } ?: continue
+                val iw = img.width.toFloat(); val ih = img.height.toFloat()
+                val landscape = iw > ih
+                val pw = if (landscape) 842f else 595f; val ph = if (landscape) 595f else 842f
+                val page = PDPage(PDRectangle(pw, ph)); doc.addPage(page)
+                val m = 18f
+                val sc = min((pw - 2 * m) / iw, (ph - 2 * m) / ih)
+                val w = iw * sc; val h = ih * sc
+                PDPageContentStream(doc, page).use { cs -> cs.drawImage(img, (pw - w) / 2, (ph - h) / 2, w, h) }
+            }
+            if (doc.numberOfPages == 0) throw java.io.IOException("no pages")
+            dst.parentFile?.mkdirs(); doc.save(dst)
+        }
+        tmpDir.deleteRecursively()
+    }
+
     /** Pictures → PDF. The quality setting decides the resolution; "lossless" puts untouched JPEGs in byte-for-byte. */
     fun imagesToPdf(ctx: Context, uris: List<Uri>, dst: File, q: ImgQuality = ImgQuality.NORMAL) {
         val tmpDir = File(dst.parentFile, "pdfbox_tmp").apply { mkdirs() }

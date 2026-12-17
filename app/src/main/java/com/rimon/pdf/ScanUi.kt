@@ -123,20 +123,23 @@ class ScanController(private val act: MainActivity) {
         opts = Prefs.scanOptions(); nameOverride = null
         act.lifecycleScope.launch {
             act.busy = str(R.string.working)
-            val local = withContext(Dispatchers.IO) {
-                val dir = File(act.cacheDir, "scanin").apply { deleteRecursively(); mkdirs() }
-                uris.mapIndexedNotNull { i, u ->
-                    try {
-                        val f = File(dir, "img_%03d".format(i))
-                        act.contentResolver.openInputStream(u)!!.use { inp -> FileOutputStream(f).use { inp.copyTo(it) } }
-                        Uri.fromFile(f)
-                    } catch (e: Throwable) { null }
-                }
-            }
+            val local = copyToCache(uris, "scanin")
             act.busy = null
             if (local.isEmpty()) { toast(str(R.string.error_generic)); return@launch }
             pageImages = local
             startPages(local.map { ScanPage(it, PageEdit.defaults(opts)) }, true)
+        }
+    }
+
+    /** Copy pictures into the app's cache (so access can't expire while editing). */
+    suspend fun copyToCache(uris: List<Uri>, dirName: String): List<Uri> = withContext(Dispatchers.IO) {
+        val dir = File(act.cacheDir, dirName).apply { deleteRecursively(); mkdirs() }
+        uris.mapIndexedNotNull { i, u ->
+            try {
+                val f = File(dir, "img_%03d".format(i))
+                act.contentResolver.openInputStream(u)!!.use { inp -> FileOutputStream(f).use { inp.copyTo(it) } }
+                Uri.fromFile(f)
+            } catch (e: Throwable) { null }
         }
     }
 
@@ -780,6 +783,8 @@ fun ScanSettings(act: MainActivity) {
     var q by remember { mutableStateOf(Prefs.imageQuality) }
     Text(stringResource(R.string.img_quality), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
     QualityChips(q) { q = it; Prefs.imageQuality = it }
+    var ed by remember { mutableStateOf(Prefs.editImages) }
+    SwitchRow(stringResource(R.string.edit_images_setting), ed) { ed = it; Prefs.editImages = it }
     SwitchRow(stringResource(R.string.scans_by_category), byCat) { byCat = it; Prefs.scansByCategory = it }
     SwitchRow(stringResource(R.string.drive_auto), drive) { drive = it; Prefs.driveBackup = it }
     SwitchRow(stringResource(R.string.ai_classify), aiCls) { aiCls = it; Prefs.aiClassify = it }
