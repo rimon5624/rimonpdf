@@ -280,6 +280,10 @@ def under_bars():
         for turn in ("portrait", "landscape"):
             sh("settings put system accelerometer_rotation 0"); sh(f"settings put system user_rotation {0 if turn == 'portrait' else 1}"); time.sleep(3)
             view("sample.pdf"); time.sleep(2)
+            for _ in range(3):      # the emulator's portrait-only launcher can swallow a rotation; ask again with our screen in front
+                size = pixels("b_turn").size
+                if (size[0] > size[1]) == (turn == "landscape"): break
+                sh(f"cmd window user-rotation lock {0 if turn == 'portrait' else 1}"); time.sleep(3)
             top, low = bars(); n = f"b_{mode.lower()}_{turn}"
             im = pixels(n)
             check(f"{mode} {turn}: the screen really is {turn}", (im.size[0] > im.size[1]) == (turn == "landscape"), str(im.size))
