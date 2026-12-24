@@ -205,7 +205,7 @@ private fun CommitSlider(label: String, value: Float, range: ClosedFloatingPoint
         Text(label, fontSize = 13.sp, modifier = Modifier.width(92.dp))
         Slider(v, { v = it }, valueRange = range, onValueChangeFinished = { commit(if (abs(v) < (range.endInclusive - range.start) * 0.01f) 0f else v) }, modifier = Modifier.weight(1f))
         Text(if (fmt != null) fmt.format(v) else "%+d".format((v * 100).roundToInt()), fontSize = 12.sp, modifier = Modifier.width(48.dp))
-        IconButton(onClick = { v = 0f; commit(0f) }, enabled = value != 0f, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp)) }
+        IconButton(onClick = { v = 0f; commit(0f) }, enabled = value != 0f, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Refresh, stringResource(R.string.reset), Modifier.size(18.dp)) }
     }
 }
 

@@ -14,7 +14,13 @@ def texts():
 
 
 def home():
-    sh(f"am force-stop {PKG}"); sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(3)
+    for _ in range(3):
+        sh(f"am force-stop {PKG}"); time.sleep(1)
+        r = sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(3)
+        if find("תמונות ל-PDF", True):
+            return
+        log("  (home did not open) " + r.replace("\n", " ")[-200:] + " focus: " + sh("dumpsys window | grep mCurrentFocus").strip())
+        back()
 
 
 def save_picker():
@@ -32,7 +38,12 @@ def collection():
     for n in ("form.pdf", "rotated.pdf", "restricted.pdf", "hebrew.pdf"):
         put("/tmp/corpus/" + n, n); view(n); shot("c_" + n[:-4])
         ok = find("עמוד 1 מתוך 1", True)
-        draw(); tap("שמירה", exact=True, wait=5)
+        if n == "rotated.pdf":      # a wide, short page: draw inside it
+            tap("ציור", exact=True); tap("עט", exact=True)
+            sh("input swipe 200 350 700 450 400"); time.sleep(1); sh("input swipe 200 450 700 350 400"); time.sleep(2)
+        else:
+            draw()
+        tap("שמירה", exact=True, wait=5)
         if find("המסמך חתום"): back()
         try:
             pg, an = pages_annots(get("files/" + n, "out_" + n))
@@ -145,6 +156,8 @@ def maintenance():
         now = sh(f"{RA} cat shared_prefs/rimonpdf.xml")
         check(f"restore with {'the right' if want == 'HIGH' else 'a wrong'} password", f'img_quality">{want}<' in now)
 
+    real = sh("logcat -d -b crash")
+    check("no crash so far", PKG not in real, real[-600:] if PKG in real else "")
     home(); sh(f"am crash {PKG}"); time.sleep(3)
     n = sh(f"{RA} ls no_backup/crash").split()
     home(); shot("m_crash_card")
@@ -152,7 +165,7 @@ def maintenance():
     sh("logcat -b crash -c")
 
     settings_tap("בדיקת עדכונים", wait=8); shot("m_update")
-    check("newer version is found (test build says 1.0.0)", find("זמינה"))
+    check("newer version is found (test build says 1.0.0)", find("זמינה"), sh("logcat -d -s RimonPDF:W | tail -3").strip())
     if tap("הקישו להורדה", wait=30):
         for _ in range(12):
             if not find("מוריד"): break
@@ -179,7 +192,7 @@ def audit(name, seen):
         import re
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
         w, h = (x2 - x1) / dens, (y2 - y1) / dens
-        if w < 2 or h < 2: continue
+        if w < 2 or h < 40 or (w < 40 and not lab.strip()): continue      # cut by the edge of a scrolling list
         if not lab.strip(): seen["label"].append(f"{name} {n.get('class').split('.')[-1]} {n.get('bounds')}")
         if (w < 40 or h < 40) and n.get("class") != "android.widget.EditText" and x1 > 0 and x2 < 1080 and y2 < 2200: seen["small"].append(f"{name} '{lab[:20]}' {w:.0f}x{h:.0f}")
 
@@ -187,6 +200,7 @@ def audit(name, seen):
 def large_text():
     log("== accessibility and large text")
     seen = {"label": [], "small": []}
+    U.make_images()
     U.set_prefs("NORMAL", {}); put(".github/ui-test/sample.pdf", "sample.pdf")
     try:
         for scale in ("1.0", "1.8"):

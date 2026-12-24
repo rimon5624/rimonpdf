@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 
 package com.rimon.pdf
 
@@ -262,6 +262,7 @@ class MainActivity : AppCompatActivity() {
             val r = withContext(Dispatchers.IO) { runCatching { Updater.check(this@MainActivity) } }
             busy = null
             update = r.getOrNull()
+            r.exceptionOrNull()?.let { android.util.Log.w("RimonPDF", "update check", it) }
             if (r.isFailure) toast(R.string.update_failed) else if (update == null) toast(R.string.update_none)
         }
     }
@@ -527,7 +528,7 @@ fun HomeScreen(act: MainActivity) {
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { act.openLauncher.launch(arrayOf("application/pdf")) },
-                icon = { Icon(Icons.Filled.FolderOpen, null) },
+                icon = { Icon(Icons.Filled.FolderOpen, stringResource(R.string.open_pdf)) },
                 text = { Text(stringResource(R.string.open_pdf)) },
                 containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary
             )
@@ -650,7 +651,7 @@ fun ActionCard(icon: ImageVector, label: String, color: Color, modifier: Modifie
                 Icon(icon, null, tint = Color.White)
             }
             Spacer(Modifier.width(10.dp))
-            Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2)
+            Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 3)
         }
     }
 }
@@ -692,7 +693,7 @@ fun RecentRow(act: MainActivity, r: RecentFile) {
             Icon(if (r.favorite) Icons.Filled.Star else Icons.Filled.StarBorder, stringResource(R.string.favorites), tint = if (r.favorite) Color(0xFFFFB300) else MaterialTheme.colorScheme.outline)
         }
         Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null) }
+            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.more)) }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.remove_from_list)) }, leadingIcon = { Icon(Icons.Filled.Close, null) },
                     onClick = { menu = false; Prefs.removeRecent(r.uri); act.recents = Prefs.recents() })
@@ -713,14 +714,14 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(stringResource(R.string.language), fontWeight = FontWeight.SemiBold)
-                Row {
+                FlowRow {
                     FilterChip(false, { act.setLang("iw") }, label = { Text("עברית") }, leadingIcon = { Icon(Icons.Filled.Language, null) })
                     Spacer(Modifier.width(8.dp))
                     FilterChip(false, { act.setLang("en") }, label = { Text("English") }, leadingIcon = { Icon(Icons.Filled.Language, null) })
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.app_theme), fontWeight = FontWeight.SemiBold)
-                Row {
+                FlowRow {
                     listOf("SYSTEM" to R.string.theme_system, "LIGHT" to R.string.theme_light, "DARK" to R.string.theme_dark).forEach { (k, l) ->
                         FilterChip(theme == k, { theme = k; Prefs.appTheme = k; com.rimon.pdf.ui.applyNightMode() }, label = { Text(stringResource(l)) })
                         Spacer(Modifier.width(6.dp))

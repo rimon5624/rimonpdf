@@ -5,17 +5,16 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class Update(val version: String, val url: String, val size: Long, val notes: String)
+data class Update(val version: String, val url: String, val size: Long)
 
 /** New versions from the public GitHub releases of the app. No account and no token. */
 object Updater {
-    private const val LATEST = "https://api.github.com/repos/rimon5624/rimonpdf/releases/latest"
+    private const val BASE = "https://github.com/rimon5624/rimonpdf/releases"
 
     fun current(ctx: Context): String = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "0"
 
@@ -30,17 +29,18 @@ object Updater {
 
     /** null = this is the newest version. */
     fun check(ctx: Context): Update? {
-        val c = open(LATEST).apply { setRequestProperty("Accept", "application/vnd.github+json") }
-        if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
-        val o = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+        // the "latest" page redirects to the newest tag (no account, and no hourly limit as in the API)
+        val c = open("$BASE/latest").apply { instanceFollowRedirects = false }
+        val to = c.getHeaderField("Location") ?: throw IOException("HTTP ${c.responseCode}")
+        c.disconnect()
+        val tag = to.substringAfterLast("/tag/", "")
+        val v = Regex("v(\\d+(?:\\.\\d+)*)").find(tag)?.groupValues?.get(1) ?: throw IOException("no release")
         Prefs.lastUpdateCheck = System.currentTimeMillis()
-        val v = Regex("v(\\d+(?:\\.\\d+)*)").find(o.getString("tag_name"))?.groupValues?.get(1) ?: return null
         if (!newer(v, current(ctx))) return null
-        val a = o.getJSONArray("assets")
-        val apk = (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.getString("name").endsWith(".apk") } ?: return null
-        val url = apk.getString("browser_download_url")
-        if (!url.startsWith("https://github.com/rimon5624/rimonpdf/")) return null
-        return Update(v, url, apk.optLong("size"), o.optString("body"))
+        val url = "$BASE/download/$tag/RimonPDF-v$v.apk"
+        val h = open(url).apply { requestMethod = "HEAD" }
+        if (h.responseCode != 200) throw IOException("HTTP ${h.responseCode}")
+        return Update(v, url, h.contentLengthLong.coerceAtLeast(0))
     }
 
     fun download(ctx: Context, u: Update, progress: (Int) -> Unit): File {

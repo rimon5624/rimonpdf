@@ -74,7 +74,7 @@ fun TopBar(act: ViewerActivity) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
       Column(Modifier.padding(top = topInset(ui))) {
         Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { if (s.dirty) ui.dlg = Dlg.ConfirmExit else act.finish() }) {
@@ -239,9 +239,9 @@ fun ToolBanners(act: ViewerActivity) {
             if (ui.autoScrolling) {
                 Banner(Icons.Filled.PlayCircle, stringResource(R.string.auto_scroll)) {
                     var sp by remember { mutableStateOf(Prefs.autoScrollSpeed) }
-                    IconButton(onClick = { sp = (sp / 1.3f).coerceAtLeast(5f); Prefs.autoScrollSpeed = sp; v.setAutoScrollSpeed(sp) }) { Icon(Icons.Filled.Remove, null) }
+                    IconButton(onClick = { sp = (sp / 1.3f).coerceAtLeast(5f); Prefs.autoScrollSpeed = sp; v.setAutoScrollSpeed(sp) }) { Icon(Icons.Filled.Remove, stringResource(R.string.slower)) }
                     Text("${sp.roundToInt()}", fontSize = 13.sp)
-                    IconButton(onClick = { sp = (sp * 1.3f).coerceAtMost(600f); Prefs.autoScrollSpeed = sp; v.setAutoScrollSpeed(sp) }) { Icon(Icons.Filled.Add, null) }
+                    IconButton(onClick = { sp = (sp * 1.3f).coerceAtMost(600f); Prefs.autoScrollSpeed = sp; v.setAutoScrollSpeed(sp) }) { Icon(Icons.Filled.Add, stringResource(R.string.faster)) }
                     IconButton(onClick = { v.stopAutoScroll() }) { Icon(Icons.Filled.Stop, stringResource(R.string.stop)) }
                 }
             }

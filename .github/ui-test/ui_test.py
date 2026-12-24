@@ -332,7 +332,7 @@ def pick_in_system_picker(name):
         if root is not None:
             for n in root.iter("node"):
                 d = (n.get("content-desc") or "") + " " + (n.get("text") or "")
-                if re.search(r"Photo|Image|tilted|jpg", d) and bounds(n):
+                if re.search(r"Photo taken|Image taken|tilted|\.jpg", d) and bounds(n):
                     hit = bounds(n); break
         if hit:
             sh(f"input tap {hit[0]} {hit[1]}"); time.sleep(2)

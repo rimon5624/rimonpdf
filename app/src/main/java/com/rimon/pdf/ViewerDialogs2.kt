@@ -614,9 +614,9 @@ fun ReflowDialog(act: ViewerActivity, close: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = close) { Icon(Icons.Filled.Close, stringResource(R.string.close), tint = fg) }
                     Text(stringResource(R.string.reflow), color = fg, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { size = (size - 2).coerceAtLeast(12f); Prefs.reflowSize = size }) { Icon(Icons.Filled.TextDecrease, null, tint = fg) }
+                    IconButton(onClick = { size = (size - 2).coerceAtLeast(12f); Prefs.reflowSize = size }) { Icon(Icons.Filled.TextDecrease, stringResource(R.string.text_smaller), tint = fg) }
                     Text("${size.roundToInt()}", color = fg)
-                    IconButton(onClick = { size = (size + 2).coerceAtMost(40f); Prefs.reflowSize = size }) { Icon(Icons.Filled.TextIncrease, null, tint = fg) }
+                    IconButton(onClick = { size = (size + 2).coerceAtMost(40f); Prefs.reflowSize = size }) { Icon(Icons.Filled.TextIncrease, stringResource(R.string.text_larger), tint = fg) }
                 }
                 LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)) {
                     items((0 until s.pageCount).toList()) { p ->

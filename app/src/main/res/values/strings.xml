@@ -604,4 +604,9 @@
     <string name="update_downloading">Downloading… %1$d%%</string>
     <string name="update_allow">Allow installing from RimonPDF, then tap the update again</string>
     <string name="widget_add">Add the widget to the home screen</string>
+    <string name="text_smaller">Smaller text</string>
+    <string name="text_larger">Larger text</string>
+    <string name="slower">Slower</string>
+    <string name="faster">Faster</string>
+    <string name="reset">Reset</string>
 </resources>

@@ -340,7 +340,7 @@ fun ScansTab(act: MainActivity) {
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null) }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.more)) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.edit_scan)) }, leadingIcon = { Icon(Icons.Filled.Tune, null) },
                             onClick = {
@@ -371,7 +371,7 @@ fun ScanSettings(act: MainActivity) {
         if (folder.isBlank()) stringResource(R.string.scan_save_ask) else stringResource(R.string.scan_folder_is, Uri.parse(folder).lastPathSegment?.substringAfterLast(':') ?: folder),
         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    Row {
+    FlowRow {
         OutlinedButton(onClick = { act.scansFolderLauncher.launch(null) }) { Text(stringResource(R.string.choose_folder)) }
         if (folder.isNotBlank()) TextButton(onClick = { Prefs.scansFolder = ""; folder = "" }) { Text(stringResource(R.string.ask_each_time)) }
     }

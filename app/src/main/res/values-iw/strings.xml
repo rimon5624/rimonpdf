@@ -603,4 +603,9 @@
     <string name="update_downloading">מוריד… %1$d%%</string>
     <string name="update_allow">אשרו התקנה מ-RimonPDF, ואז הקישו שוב על העדכון</string>
     <string name="widget_add">הוספת ווידג׳ט למסך הבית</string>
+    <string name="text_smaller">טקסט קטן יותר</string>
+    <string name="text_larger">טקסט גדול יותר</string>
+    <string name="slower">לאט יותר</string>
+    <string name="faster">מהר יותר</string>
+    <string name="reset">איפוס</string>
 </resources>

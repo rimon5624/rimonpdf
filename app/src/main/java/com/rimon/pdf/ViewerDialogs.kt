@@ -2,6 +2,7 @@
 
 package com.rimon.pdf
 
+import androidx.compose.foundation.selection.toggleable
 import android.graphics.Bitmap
 import android.graphics.Color as AColor
 import android.graphics.Paint
@@ -360,7 +361,7 @@ fun StampDialog(act: ViewerActivity, d: Dlg.Stamp, close: () -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(custom, { custom = it }, singleLine = true, label = { Text(stringResource(R.string.custom_stamp)) },
-                    trailingIcon = { IconButton(enabled = custom.isNotBlank(), onClick = { pick(custom.trim(), "#C62839") }) { Icon(Icons.Filled.Check, null) } })
+                    trailingIcon = { IconButton(enabled = custom.isNotBlank(), onClick = { pick(custom.trim(), "#C62839") }) { Icon(Icons.Filled.Check, stringResource(R.string.ok)) } })
             }
         },
         confirmButton = { TextButton(onClick = close) { Text(stringResource(R.string.cancel)) } }
@@ -404,7 +405,7 @@ fun PanelSheet(act: ViewerActivity, close: () -> Unit) {
                             ListItem(
                                 leadingContent = { Icon(Icons.Filled.Bookmark, null, tint = MaterialTheme.colorScheme.primary) },
                                 headlineContent = { Text(stringResource(R.string.page_n, p + 1)) },
-                                trailingContent = { IconButton(onClick = { s.toggleBookmark(p) }) { Icon(Icons.Filled.Close, null) } },
+                                trailingContent = { IconButton(onClick = { s.toggleBookmark(p) }) { Icon(Icons.Filled.Close, stringResource(R.string.delete)) } },
                                 modifier = Modifier.clickable { go(p) }
                             )
                         }
@@ -925,9 +926,10 @@ fun HelpDialog(close: () -> Unit) {
 
 @Composable
 fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 2.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()
+        .toggleable(checked, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = onChange).heightIn(min = 48.dp).padding(vertical = 2.dp)) {
         Text(label, modifier = Modifier.weight(1f), fontSize = 14.sp)
-        Switch(checked, onChange)
+        Switch(checked, null)
     }
 }
 
