@@ -103,8 +103,12 @@ object PdfOps {
         inited = true
     }
 
-    fun load(file: File, password: String? = null): PDDocument =
-        if (password.isNullOrEmpty()) PDDocument.load(file) else PDDocument.load(file, password)
+    fun load(file: File, password: String? = null): PDDocument = PDDocument.load(file, password ?: "", memory(file))
+
+    /** Large files are parsed with a temporary file instead of holding everything in memory. */
+    private fun memory(file: File): com.tom_roush.pdfbox.io.MemoryUsageSetting =
+        if (file.length() < 24L * 1024 * 1024) com.tom_roush.pdfbox.io.MemoryUsageSetting.setupMainMemoryOnly()
+        else com.tom_roush.pdfbox.io.MemoryUsageSetting.setupMixed(48L * 1024 * 1024).setTempDir(File(appCtx.cacheDir, "pdfbox_tmp").apply { mkdirs() })
 
     fun saveTo(doc: PDDocument, dst: File) {
         if (doc.isEncrypted) doc.isAllSecurityToBeRemoved = true
@@ -547,7 +551,9 @@ object PdfOps {
     // Existing annotations
     // ------------------------------------------------------------------
 
-    fun readExisting(file: File): List<ExistingAnnot> = load(file).use { doc ->
+    fun readExisting(file: File): List<ExistingAnnot> = load(file).use { readExisting(it) }
+
+    fun readExisting(doc: PDDocument): List<ExistingAnnot> {
         val out = ArrayList<ExistingAnnot>()
         for (pi in 0 until doc.numberOfPages) {
             val page = doc.getPage(pi); val geo = PageGeo(page)
@@ -562,7 +568,7 @@ object PdfOps {
                 out.add(ExistingAnnot(pi, i, sub, geo.rectFromPdf(r), a.contents ?: "", fname))
             }
         }
-        out
+        return out
     }
 
     fun deleteExisting(src: File, dst: File, items: List<ExistingAnnot>) = edit(src, dst) { doc ->
@@ -636,19 +642,23 @@ object PdfOps {
     // Outline, info
     // ------------------------------------------------------------------
 
-    fun outline(file: File): List<OutlineEntry> = load(file).use { doc ->
+    fun outline(file: File): List<OutlineEntry> = load(file).use { outline(it) }
+
+    fun outline(doc: PDDocument): List<OutlineEntry> {
         val out = ArrayList<OutlineEntry>()
-        val root = doc.documentCatalog.documentOutline ?: return@use out
+        val root = doc.documentCatalog.documentOutline ?: return out
+        val index = HashMap<COSDictionary, Int>()          // indexOf() per bookmark is very slow in long books
+        doc.pages.forEachIndexed { i, p -> index[p.cosObject] = i }
         fun walk(node: PDOutlineNode, level: Int) {
             for (item: PDOutlineItem in node.children()) {
                 if (out.size > 3000) return
-                val pg = try { item.findDestinationPage(doc)?.let { doc.pages.indexOf(it) } ?: -1 } catch (e: Exception) { -1 }
+                val pg = try { item.findDestinationPage(doc)?.let { index[it.cosObject] } ?: -1 } catch (e: Exception) { -1 }
                 out.add(OutlineEntry(item.title ?: "", pg, level))
                 walk(item, level + 1)
             }
         }
         try { walk(root, 0) } catch (e: Exception) { }
-        out
+        return out
     }
 
     fun info(file: File, encrypted: Boolean): DocInfo = load(file).use { doc ->

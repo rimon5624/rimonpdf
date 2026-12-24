@@ -127,6 +127,29 @@ object Prefs {
     fun setMeasureScale(key: String, unitsPerPt: Float, unit: String) =
         sp.edit().putString("ms_${key.hashCode()}", "$unitsPerPt|$unit").apply()
 
+    // ---------------- app maintenance ----------------
+    val raw: SharedPreferences get() = sp
+    var lastExitSeen: Long
+        get() = sp.getLong("last_exit", 0L)
+        set(v) = sp.edit().putLong("last_exit", v).apply()
+    var lastCrashShown: String
+        get() = sp.getString("last_crash", "")!!
+        set(v) = sp.edit().putString("last_crash", v).apply()
+    /** Ask GitHub once a day whether there is a newer version. */
+    var autoUpdateCheck: Boolean
+        get() = sp.getBoolean("auto_update", true)
+        set(v) = sp.edit().putBoolean("auto_update", v).apply()
+    var lastUpdateCheck: Long
+        get() = sp.getLong("last_update_check", 0L)
+        set(v) = sp.edit().putLong("last_update_check", v).apply()
+    /** Scan with the app's own full-resolution camera instead of Google's scanner. */
+    var ownCamera: Boolean
+        get() = sp.getBoolean("own_camera", false)
+        set(v) = sp.edit().putBoolean("own_camera", v).apply()
+    var autoCapture: Boolean
+        get() = sp.getBoolean("auto_capture", true)
+        set(v) = sp.edit().putBoolean("auto_capture", v).apply()
+
     // ---------------- security ----------------
     var appLock: Boolean
         get() = sp.getBoolean("app_lock", false)

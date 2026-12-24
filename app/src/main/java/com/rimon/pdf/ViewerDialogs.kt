@@ -93,6 +93,10 @@ fun ViewerDialogs(act: ViewerActivity) {
         is Dlg.Calibrate -> CalibrateDialog(act, close)
         is Dlg.Profile -> ProfileDialog(close)
         is Dlg.AutoScroll -> AutoScrollDialog(act, close)
+        is Dlg.PdfA -> AlertDialog(onDismissRequest = close, icon = { Icon(Icons.Filled.Archive, null) }, title = { Text(stringResource(R.string.export_pdfa)) },
+            text = { Text(stringResource(R.string.export_pdfa_body)) },
+            confirmButton = { Button(onClick = { close(); act.exportPdfA() }) { Text(stringResource(R.string.export_go)) } },
+            dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.cancel)) } })
         is Dlg.SignedWarning -> SignedWarningDialog(act, d.thenFinish, close)
     }
 }

@@ -67,75 +67,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-enum class Category { VIEW, ANNOTATE, DRAW, SIGN, TOOLS }
-
-sealed class Dlg {
-    data object None : Dlg()
-    data class TextInput(val page: Int, val at: PointF, val edit: Annot.FreeText?) : Dlg()
-    data class NoteInput(val page: Int, val at: PointF, val edit: Annot.Note?) : Dlg()
-    data class Signature(val page: Int, val at: PointF?) : Dlg()
-    data class Stamp(val page: Int, val at: PointF?) : Dlg()
-    data object Panel : Dlg()
-    data object Pages : Dlg()
-    data object Forms : Dlg()
-    data object Settings : Dlg()
-    data object SetPassword : Dlg()
-    data object Info : Dlg()
-    data object GoTo : Dlg()
-    data object Compress : Dlg()
-    data class Existing(val e: ExistingAnnot) : Dlg()
-    data object ConfirmExit : Dlg()
-    data object Help : Dlg()
-    data class EditText(val page: Int, val glyphs: List<Glyph>) : Dlg()
-    data object Ocr : Dlg()
-    data class Ai(val text: String?) : Dlg()
-    data object Compare : Dlg()
-    data object Marks : Dlg()
-    data object DigitalSign : Dlg()
-    data object Reflow : Dlg()
-    data object ExportAnnots : Dlg()
-    data object ExportImages : Dlg()
-    data object Calibrate : Dlg()
-    data object Profile : Dlg()
-    data object AutoScroll : Dlg()
-    data class SignedWarning(val thenFinish: Boolean) : Dlg()
-}
-
-class ViewerUi {
-    /** "Scan pages into this document": edit screen before inserting (null = closed). */
-    var scanReview by mutableStateOf<ScanReviewState?>(null)
-    var barsVisible by mutableStateOf(true)
-    var page by mutableStateOf(0)
-    var category by mutableStateOf(Category.VIEW)
-    var tool by mutableStateOf(Tool.NONE)
-    var styleOpen by mutableStateOf(false)
-    var dlg by mutableStateOf<Dlg>(Dlg.None)
-    var textSel by mutableStateOf<Triple<Int, List<Glyph>, PointF>?>(null)
-    var selected by mutableStateOf<Annot?>(null)
-    var searchOpen by mutableStateOf(false)
-    var searchQuery by mutableStateOf("")
-    var hitIndex by mutableStateOf(0)
-    var pendingSignature by mutableStateOf<String?>(null)
-    var pendingStamp by mutableStateOf<Pair<String, Int>?>(null)
-    var pendingImageAt by mutableStateOf<Pair<Int, PointF>?>(null)
-    var speaking by mutableStateOf(false)
-    var styleVersion by mutableStateOf(0)
-    var polyPoints by mutableStateOf(0)
-    var autoScrolling by mutableStateOf(false)
-    var progress by mutableStateOf<Pair<Int, Int>?>(null)
-    var diffs by mutableStateOf<List<DiffItem>?>(null)
-    var cropOn by mutableStateOf(false)
-    var opened by mutableStateOf(false)
-    /** Lock screen over the document. */
-    var covered by mutableStateOf(false)
-    var bottomBarPx by mutableStateOf(0)
-    /** Pixels of the window that are NOT covered by our root (already inset by the system). */
-    var rootTopPx by mutableStateOf(0)
-    var rootGapPx by mutableStateOf(0)
-    var stylusActive by mutableStateOf(false)
-    var quickPaletteOpen by mutableStateOf(false)
-}
-
 class ViewerActivity : AppCompatActivity() {
 
     companion object {
@@ -234,6 +165,7 @@ class ViewerActivity : AppCompatActivity() {
             docView.setEngine(e, keep, restore.coerceAtMost(e.pageCount - 1))
             if (!keep && restore >= 0) ui.page = restore.coerceAtMost(e.pageCount - 1)
         }
+        session.onSizes = { docView.onSizesMeasured() }
         session.onTextReady = { docView.invalidate() }
         applyKeepOn()
 
@@ -669,9 +601,13 @@ class ViewerActivity : AppCompatActivity() {
     private val scanInsertLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         if (res.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
         val uris = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(res.data)?.pages?.map { it.imageUri }
-        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        if (!uris.isNullOrEmpty()) reviewScanned(uris, false)
+    }
+    private val cameraLauncher = registerForActivityResult(CameraScan()) { uris -> if (uris.isNotEmpty()) reviewScanned(uris, true) }
+
+    private fun reviewScanned(uris: List<Uri>, findEdges: Boolean) {
         val o = Prefs.scanOptions().copy(mode = ScanMode.DOCUMENT, splitBlank = false, smartName = false, dateStamp = false)
-        val pages = uris.map { ScanPage(it, PageEdit.defaults(o)) }
+        val pages = uris.map { ScanPage(it, PageEdit.defaults(o).let { e -> if (findEdges) e.copy(autoCrop = true) else e }) }
         if (o.review) ui.scanReview = ScanReviewState(pages, o, onDone = { done -> ui.scanReview = null; if (done.isNotEmpty()) insertScanned(done, o) }, onCancel = { ui.scanReview = null })
         else insertScanned(pages, o)
     }
@@ -686,14 +622,35 @@ class ViewerActivity : AppCompatActivity() {
     }
 
     fun scanIntoDocument() {
+        if (Prefs.ownCamera) { cameraLauncher.launch(0); return }
         val o = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
             .setGalleryImportAllowed(true)
             .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
             .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_FULL).build()
         com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(o).getStartScanIntent(this)
             .addOnSuccessListener { scanInsertLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(it).build()) }
-            .addOnFailureListener { toast(R.string.scanner_unavailable) }
+            .addOnFailureListener { cameraLauncher.launch(0) }
     }
+
+    // ---- PDF/A ----
+    private val pdfaLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) lifecycleScope.launch {
+            if (!session.awaitReady()) return@launch
+            session.busy = getString(R.string.working)
+            val out = File(cacheDir, "extract_pdfa_${System.currentTimeMillis()}.pdf")
+            val ok = try {
+                val src = session.flatten(); val title = session.title.removeSuffix(".pdf").removeSuffix(".PDF")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    PdfA.export(this@ViewerActivity, src, out, title) { d, n -> runOnUiThread { ui.progress = d to n } }
+                    SafeIo.copyToUri(this@ViewerActivity, out, uri)
+                }
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { e.printStackTrace(); false } finally { out.delete() }
+            ui.progress = null; session.busy = null
+            toast(if (ok) R.string.saved else R.string.save_failed)
+        }
+    }
+    fun exportPdfA() = pdfaLauncher.launch(suggestName().dropLast(4) + "_archive.pdf")
 
     // ---- OCR ----
     fun runOcr(pages: List<Int>, skipText: Boolean) {
@@ -811,9 +768,10 @@ class ViewerActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     fun save(thenFinish: Boolean = false, signedOk: Boolean = false) {
-        if (session.signed && session.dirty && !signedOk) { ui.dlg = Dlg.SignedWarning(thenFinish); return }
         lifecycleScope.launch {
             session.busy = getString(R.string.saving)
+            session.awaitMeta()
+            if (session.signed && session.dirty && !signedOk) { session.busy = null; ui.dlg = Dlg.SignedWarning(thenFinish); return@launch }
             val ok = if (session.canWriteSource()) session.save() else false
             session.busy = null
             if (ok) { toast(R.string.saved); if (thenFinish) finish() }
@@ -931,650 +889,3 @@ class ViewerActivity : AppCompatActivity() {
 // ======================================================================
 // Compose screen
 // ======================================================================
-
-@Composable
-fun ViewerScreen(act: ViewerActivity) {
-    val s = act.session
-    val ui = act.ui
-    val view = act.docView
-    val scope = rememberCoroutineScope()
-
-    // sync state into the view
-    LaunchedEffect(s.annots) { view.annots = s.annots }
-    LaunchedEffect(s.existing) { view.existing = s.existing }
-    LaunchedEffect(s.bookmarks) { view.bookmarkedPages = s.bookmarks }
-    LaunchedEffect(s.measureScale) { view.measureScale = s.measureScale }
-    LaunchedEffect(s.searchResults) {
-        view.searchHits = s.searchResults.groupBy({ it.page }, { it.rect })
-    }
-
-    BackHandler {
-        when {
-            ui.dlg != Dlg.None -> ui.dlg = Dlg.None
-            ui.textSel != null -> { view.clearTextSelection(); ui.textSel = null }
-            ui.selected != null -> view.selectAnnot(null)
-            ui.searchOpen -> { ui.searchOpen = false; s.clearSearch(); view.currentHit = null }
-            ui.tool != Tool.NONE -> act.selectTool(Tool.NONE)
-            s.dirty -> ui.dlg = Dlg.ConfirmExit
-            else -> act.finish()
-        }
-    }
-
-    val dark = isAppDark()
-    LaunchedEffect(dark) { view.darkBackground = dark }
-    val rootView = androidx.compose.ui.platform.LocalView.current
-    Box(Modifier.fillMaxSize().background(if (dark) Color(0xFF121011) else Color(0xFFE4E1E2))
-        .onGloballyPositioned { c ->
-            val y = c.positionInWindow().y.toInt()
-            ui.rootTopPx = y.coerceAtLeast(0)
-            ui.rootGapPx = (rootView.rootView.height - (y + c.size.height)).coerceAtLeast(0)
-        }) {
-        AndroidView(factory = { (view.parent as? android.view.ViewGroup)?.removeView(view); view }, modifier = Modifier.fillMaxSize())
-
-        // ---------------- top bar ----------------
-        AnimatedVisibility(
-            visible = ui.barsVisible || ui.searchOpen || ui.tool != Tool.NONE,
-            enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            if (ui.searchOpen) SearchBar(act) else TopBar(act)
-        }
-
-        // ---------------- page chip ----------------
-        if (s.pageCount > 0) {
-            Surface(
-                shape = RoundedCornerShape(50), color = Color(0xCC222222),
-                modifier = Modifier.align(Alignment.BottomStart)
-                    .padding(start = 14.dp, bottom = if (ui.barsVisible || ui.tool != Tool.NONE) with(LocalDensity.current) { ui.bottomBarPx.toDp() } + 12.dp else bottomInset(ui) + 16.dp)
-                    .clickable { ui.dlg = Dlg.GoTo }
-            ) {
-                Text("${ui.page + 1} / ${s.pageCount}", color = Color.White, fontSize = 13.sp,
-                    style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-            }
-        }
-
-        // ---------------- bottom toolbar ----------------
-        AnimatedVisibility(
-            visible = ui.barsVisible || ui.tool != Tool.NONE,
-            enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) { BottomTools(act) }
-
-        // ---------------- selection popups ----------------
-        ui.textSel?.let { sel -> TextSelectionPopup(act, sel.third) }
-        ui.selected?.let { a -> AnnotPopup(act, a) }
-        ToolBanners(act)
-        QuickPenButton(act)
-
-        // ---------------- read aloud bar ----------------
-        if (ui.speaking) {
-            Surface(
-                shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 6.dp,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 110.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp)) {
-                    Icon(Icons.Filled.RecordVoiceOver, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.reading_aloud))
-                    IconButton(onClick = { act.toggleSpeak() }) { Icon(Icons.Filled.Stop, stringResource(R.string.stop)) }
-                }
-            }
-        }
-
-        // ---------------- loading / busy ----------------
-        if (s.loading || s.busy != null) {
-            Box(Modifier.fillMaxSize().background(Color(0x33000000)).clickable(enabled = true, onClick = {}), contentAlignment = Alignment.Center) {
-                Surface(shape = RoundedCornerShape(20.dp), shadowElevation = 8.dp) {
-                    Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(28.dp))
-                        Spacer(Modifier.width(16.dp))
-                        Text(s.busy ?: stringResource(R.string.loading))
-                    }
-                }
-            }
-        }
-    }
-
-    // ---------------- dialogs ----------------
-    if (s.needPassword) OpenPasswordDialog(act)
-    s.draftFound?.let { d -> DraftDialog(d.time, { s.answerDraft(true) }, { s.answerDraft(false) }) }
-    s.error?.let { err ->
-        AlertDialog(onDismissRequest = { s.error = null },
-            title = { Text(stringResource(R.string.error_title)) },
-            text = { Text(err) },
-            confirmButton = { TextButton(onClick = { s.error = null; if (s.engine == null) act.finish() }) { Text(stringResource(R.string.ok)) } })
-    }
-    ViewerDialogs(act)
-    act.ui.scanReview?.let { ScanReviewScreen(it) }
-}
-
-@Composable
-fun TopBar(act: ViewerActivity) {
-    val s = act.session; val ui = act.ui
-    var menu by remember { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
-      Column(Modifier.padding(top = topInset(ui))) {
-        Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = { if (s.dirty) ui.dlg = Dlg.ConfirmExit else act.finish() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
-            }
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (s.protectPassword != null || s.restricted) {
-                        Icon(Icons.Filled.Lock, null, Modifier.size(14.dp), tint = if (s.protectPassword != null) Rimon else MaterialTheme.colorScheme.outline)
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                }
-                if (s.pageCount > 0) Text(stringResource(R.string.page_of, ui.page + 1, s.pageCount), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = { s.undo() }, enabled = s.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.undo)) }
-            IconButton(onClick = { s.redo() }, enabled = s.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, stringResource(R.string.redo)) }
-            IconButton(onClick = { ui.searchOpen = true }) { Icon(Icons.Filled.Search, stringResource(R.string.search)) }
-            Box {
-                IconButton(onClick = { act.save() }) { Icon(Icons.Filled.Save, stringResource(R.string.save)) }
-                if (s.dirty) Box(Modifier.size(9.dp).clip(CircleShape).background(Rimon).align(Alignment.TopEnd).offset((-6).dp, 8.dp))
-            }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.more)) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    @Composable fun item(icon: ImageVector, label: Int, onClick: () -> Unit) =
-                        DropdownMenuItem(text = { Text(stringResource(label)) }, leadingIcon = { Icon(icon, null) }, onClick = { menu = false; onClick() })
-                    item(Icons.Filled.SaveAs, R.string.save_as) { act.saveAs() }
-                    item(Icons.Filled.Share, R.string.share) { act.share() }
-                    item(Icons.Filled.Print, R.string.print) { act.print() }
-                    HorizontalDivider()
-                    item(if (s.bookmarks.contains(ui.page)) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, R.string.toggle_bookmark) { s.toggleBookmark(ui.page) }
-                    item(Icons.AutoMirrored.Filled.MenuBook, R.string.contents_panel) { ui.dlg = Dlg.Panel }
-                    item(Icons.Filled.GridView, R.string.page_manager) { ui.dlg = Dlg.Pages }
-                    item(Icons.Filled.Ballot, R.string.fill_form) { ui.dlg = Dlg.Forms }
-                    item(Icons.Filled.Numbers, R.string.go_to_page) { ui.dlg = Dlg.GoTo }
-                    item(Icons.Filled.RecordVoiceOver, R.string.read_aloud) { act.toggleSpeak() }
-                    HorizontalDivider()
-                    item(Icons.Filled.Lock, R.string.password) { ui.dlg = Dlg.SetPassword }
-                    item(Icons.Filled.Compress, R.string.compress) { ui.dlg = Dlg.Compress }
-                    item(Icons.Filled.NoteAdd, R.string.append_pdf) { act.appendPdf() }
-                    HorizontalDivider()
-                    item(Icons.Filled.AutoAwesome, R.string.ai_assistant) { ui.dlg = Dlg.Ai(null) }
-                    item(Icons.Filled.DocumentScanner, R.string.ocr) { ui.dlg = Dlg.Ocr }
-                    item(Icons.Filled.AddAPhoto, R.string.scan_insert) { act.scanIntoDocument() }
-                    item(Icons.Filled.Verified, R.string.digital_signature) { ui.dlg = Dlg.DigitalSign }
-                    item(Icons.Filled.Difference, R.string.compare) { ui.dlg = Dlg.Compare }
-                    item(Icons.Filled.BrandingWatermark, R.string.marks) { ui.dlg = Dlg.Marks }
-                    item(Icons.Filled.ChromeReaderMode, R.string.reflow) { ui.dlg = Dlg.Reflow }
-                    item(Icons.Filled.PlayCircle, R.string.auto_scroll) { ui.dlg = Dlg.AutoScroll }
-                    item(Icons.Filled.Summarize, R.string.export_annots) { ui.dlg = Dlg.ExportAnnots }
-                    item(Icons.Filled.Collections, R.string.export_images) { ui.dlg = Dlg.ExportImages }
-                    item(if (Prefs.isLocked(s.sourceUri.toString())) Icons.Filled.LockOpen else Icons.Filled.Fingerprint,
-                        if (Prefs.isLocked(s.sourceUri.toString())) R.string.unlock_file else R.string.lock_file) { act.toggleFileLock() }
-                    HorizontalDivider()
-                    item(Icons.Filled.Settings, R.string.view_settings) { ui.dlg = Dlg.Settings }
-                    item(Icons.Filled.Info, R.string.doc_info) { ui.dlg = Dlg.Info }
-                    item(Icons.Filled.QuestionMark, R.string.help) { ui.dlg = Dlg.Help }
-                }
-            }
-        }
-        TabStrip(act)
-      }
-    }
-}
-
-@Composable
-fun TabStrip(act: ViewerActivity) {
-    val docs = OpenDocs.list
-    val myTask = act.taskId
-    LaunchedEffect(act.session.title) { OpenDocs.rename(myTask, act.session.title) }
-    if (docs.size < 2) return
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        docs.forEach { d ->
-            val me = d.taskId == myTask
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (me) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.padding(end = 6.dp).clickable(enabled = !me) { OpenDocs.switchTo(act, d.taskId) }
-            ) {
-                Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.PictureAsPdf, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(4.dp))
-                    Text(d.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp),
-                        fontWeight = if (me) FontWeight.Bold else FontWeight.Normal)
-                    IconButton(onClick = {
-                        if (me) { if (act.session.dirty) act.ui.dlg = Dlg.ConfirmExit else act.finishAndRemoveTask() }
-                        else d.ref.get()?.let { o -> if (!o.session.dirty) o.finishAndRemoveTask() else OpenDocs.switchTo(act, d.taskId) }
-                    }, modifier = Modifier.size(24.dp)) { Icon(Icons.Filled.Close, stringResource(R.string.close), Modifier.size(14.dp)) }
-                }
-            }
-        }
-        IconButton(onClick = { act.openNewTab() }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.Add, stringResource(R.string.new_tab)) }
-    }
-}
-
-/** Floating S Pen colour button: shown once a pen was used and no tool is selected. */
-@Composable
-fun QuickPenButton(act: ViewerActivity) {
-    val ui = act.ui
-    if (!ui.stylusActive || ui.tool != Tool.NONE || !act.docView.quickDraw) return
-    val ver = ui.styleVersion
-    val qc = remember(ver) { act.docView.quickPenStyle.color }
-    val qw = remember(ver) { act.docView.quickPenStyle.width }
-    val bottom = if (ui.barsVisible) with(LocalDensity.current) { ui.bottomBarPx.toDp() } + 16.dp else bottomInset(ui) + 16.dp
-    Box(Modifier.fillMaxSize().padding(end = 14.dp, bottom = bottom), contentAlignment = Alignment.BottomEnd) {
-        Column(horizontalAlignment = Alignment.End) {
-            AnimatedVisibility(ui.quickPaletteOpen) {
-                Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 10.dp, modifier = Modifier.padding(bottom = 10.dp).widthIn(max = 320.dp)) {
-                    Column(Modifier.padding(10.dp)) {
-                        Text(stringResource(R.string.spen_color), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        FlowRow {
-                            palette.forEach { c ->
-                                val sel = c == qc
-                                Box(Modifier.padding(3.dp).size(if (sel) 32.dp else 28.dp).clip(CircleShape).background(Color(c))
-                                    .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
-                                    .clickable { act.setQuickPen(color = c) })
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.thickness), fontSize = 12.sp, modifier = Modifier.width(52.dp))
-                            var w by remember(ver) { mutableStateOf(qw) }
-                            Slider(w, { w = it; act.setQuickPen(width = it) }, valueRange = 0.5f..12f, modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 8.dp,
-                modifier = Modifier.size(52.dp).clickable { ui.quickPaletteOpen = !ui.quickPaletteOpen }) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(30.dp).clip(CircleShape).background(Color(qc)).border(2.dp, MaterialTheme.colorScheme.outline, CircleShape))
-                    Icon(Icons.Filled.Edit, stringResource(R.string.spen_color), Modifier.size(16.dp),
-                        tint = if (androidx.core.graphics.ColorUtils.calculateLuminance(qc) > 0.5) Color.Black else Color.White)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ToolBanners(act: ViewerActivity) {
-    val ui = act.ui; val s = act.session; val v = act.docView
-    Box(Modifier.fillMaxSize().padding(bottom = 170.dp), contentAlignment = Alignment.BottomCenter) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (s.annots.any { it is Annot.Redact }) {
-                Banner(Icons.Filled.FormatColorFill, stringResource(R.string.redact_pending, s.annots.count { it is Annot.Redact })) {
-                    Button(onClick = { act.applyRedactions() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.inverseSurface, contentColor = MaterialTheme.colorScheme.inverseOnSurface)) { Text(stringResource(R.string.apply_redaction)) }
-                }
-            }
-            if (ui.polyPoints > 0) {
-                Banner(Icons.Filled.SquareFoot, stringResource(R.string.area_points, ui.polyPoints)) {
-                    IconButton(onClick = { v.undoPolygonPoint() }) { Icon(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.undo)) }
-                    TextButton(onClick = { v.cancelPolygon() }) { Text(stringResource(R.string.cancel)) }
-                    Button(enabled = ui.polyPoints >= 3, onClick = { v.finishPolygon() }) { Text(stringResource(R.string.done)) }
-                }
-            }
-            if (ui.autoScrolling) {
-                Banner(Icons.Filled.PlayCircle, stringResource(R.string.auto_scroll)) {
-                    var sp by remember { mutableStateOf(Prefs.autoScrollSpeed) }
-                    IconButton(onClick = { sp = (sp / 1.3f).coerceAtLeast(5f); Prefs.autoScrollSpeed = sp; v.setAutoScrollSpeed(sp) }) { Icon(Icons.Filled.Remove, null) }
-                    Text("${sp.roundToInt()}", fontSize = 13.sp)
-                    IconButton(onClick = { sp = (sp * 1.3f).coerceAtMost(600f); Prefs.autoScrollSpeed = sp; v.setAutoScrollSpeed(sp) }) { Icon(Icons.Filled.Add, null) }
-                    IconButton(onClick = { v.stopAutoScroll() }) { Icon(Icons.Filled.Stop, stringResource(R.string.stop)) }
-                }
-            }
-            val pr = ui.progress
-            if (pr != null && s.busy != null) {
-                Banner(Icons.Filled.HourglassTop, "${pr.first} / ${pr.second}") {
-                    LinearProgressIndicator(progress = { if (pr.second > 0) pr.first.toFloat() / pr.second else 0f }, modifier = Modifier.width(120.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun Banner(icon: ImageVector, text: String, actions: @Composable RowScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 8.dp, tonalElevation = 2.dp, modifier = Modifier.padding(6.dp)) {
-        Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(8.dp))
-            Text(text, fontSize = 13.sp, modifier = Modifier.padding(end = 6.dp))
-            actions()
-        }
-    }
-}
-
-@Composable
-fun SearchBar(act: ViewerActivity) {
-    val s = act.session; val ui = act.ui; val view = act.docView
-    fun goHit(i: Int) {
-        val list = s.searchResults; if (list.isEmpty()) return
-        val idx = ((i % list.size) + list.size) % list.size
-        ui.hitIndex = idx
-        val h = list[idx]
-        view.currentHit = h.page to h.rect
-        view.goToPage(h.page, true, PointF(h.rect.centerX(), h.rect.centerY()))
-    }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
-        Column(Modifier.padding(top = topInset(ui))) {
-            Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { ui.searchOpen = false; s.clearSearch(); view.currentHit = null }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
-                }
-                OutlinedTextField(
-                    value = ui.searchQuery, onValueChange = { ui.searchQuery = it },
-                    singleLine = true, placeholder = { Text(stringResource(R.string.search_hint)) },
-                    modifier = Modifier.weight(1f).padding(vertical = 2.dp),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = {
-                        ui.hitIndex = 0
-                        s.search(ui.searchQuery) { first -> view.currentHit = first.page to first.rect; view.goToPage(first.page, true, PointF(first.rect.centerX(), first.rect.centerY())) }
-                    }),
-                    shape = RoundedCornerShape(28.dp)
-                )
-                IconButton(onClick = { goHit(ui.hitIndex - 1) }) { Icon(Icons.Filled.KeyboardArrowUp, stringResource(R.string.previous)) }
-                IconButton(onClick = { goHit(ui.hitIndex + 1) }) { Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.next)) }
-            }
-            if (s.searching || s.searchResults.isNotEmpty() || ui.searchQuery.isNotEmpty()) {
-                Row(Modifier.padding(start = 56.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (s.searching) { CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
-                    Text(
-                        if (s.searchResults.isEmpty()) (if (s.searching) stringResource(R.string.searching) else stringResource(R.string.no_results))
-                        else stringResource(R.string.result_of, ui.hitIndex + 1, s.searchResults.size),
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Top inset for our bars: status bar height minus what the system already reserved. */
-@Composable
-fun topInset(ui: ViewerUi): androidx.compose.ui.unit.Dp {
-    val d = LocalDensity.current
-    val raw = WindowInsets.statusBars.getTop(d)
-    return with(d) { (raw - ui.rootTopPx).coerceIn(0, 64.dp.roundToPx()).toDp() }
-}
-
-/** Bottom inset: navigation bar height counted once, capped (3-button bar = 48dp). */
-@Composable
-fun bottomInset(ui: ViewerUi): androidx.compose.ui.unit.Dp {
-    val d = LocalDensity.current
-    val raw = WindowInsets.navigationBars.getBottom(d)
-    return with(d) { (raw - ui.rootGapPx).coerceIn(0, 56.dp.roundToPx()).toDp() }
-}
-
-data class ToolDef(val tool: Tool, val icon: ImageVector, val label: Int)
-
-fun toolsFor(c: Category): List<ToolDef> = when (c) {
-    Category.ANNOTATE -> listOf(
-        ToolDef(Tool.TEXT_SELECT, Icons.Filled.HighlightAlt, R.string.t_select_text),
-        ToolDef(Tool.HIGHLIGHT, Icons.Filled.BorderColor, R.string.t_highlight),
-        ToolDef(Tool.UNDERLINE, Icons.Filled.FormatUnderlined, R.string.t_underline),
-        ToolDef(Tool.STRIKEOUT, Icons.Filled.FormatStrikethrough, R.string.t_strike),
-        ToolDef(Tool.SQUIGGLY, Icons.Filled.Waves, R.string.t_squiggly),
-        ToolDef(Tool.TEXT, Icons.Filled.TextFields, R.string.t_text),
-        ToolDef(Tool.NOTE, Icons.Filled.StickyNote2, R.string.t_note),
-        ToolDef(Tool.ERASER, Icons.Filled.AutoFixNormal, R.string.t_eraser),
-    )
-    Category.DRAW -> listOf(
-        ToolDef(Tool.PEN, Icons.Filled.Edit, R.string.t_pen),
-        ToolDef(Tool.HIGHLIGHTER, Icons.Filled.Highlight, R.string.t_marker),
-        ToolDef(Tool.ERASER, Icons.Filled.AutoFixNormal, R.string.t_eraser),
-        ToolDef(Tool.RECT, Icons.Filled.CropSquare, R.string.t_rect),
-        ToolDef(Tool.ELLIPSE, Icons.Filled.RadioButtonUnchecked, R.string.t_ellipse),
-        ToolDef(Tool.LINE, Icons.Filled.HorizontalRule, R.string.t_line),
-        ToolDef(Tool.ARROW, Icons.Filled.NorthEast, R.string.t_arrow),
-    )
-    Category.SIGN -> listOf(
-        ToolDef(Tool.SIGNATURE, Icons.Filled.Draw, R.string.t_signature),
-        ToolDef(Tool.STAMP, Icons.Filled.Approval, R.string.t_stamp),
-        ToolDef(Tool.IMAGE, Icons.Filled.Image, R.string.t_image),
-        ToolDef(Tool.TEXT, Icons.Filled.TextFields, R.string.t_text),
-    )
-    Category.TOOLS -> listOf(
-        ToolDef(Tool.EDIT_TEXT, Icons.Filled.EditNote, R.string.t_edit_text),
-        ToolDef(Tool.REDACT, Icons.Filled.FormatColorFill, R.string.t_redact),
-        ToolDef(Tool.MEASURE_DIST, Icons.Filled.Straighten, R.string.t_measure),
-        ToolDef(Tool.MEASURE_AREA, Icons.Filled.SquareFoot, R.string.t_area),
-    )
-    Category.VIEW -> emptyList()
-}
-
-val palette = listOf(
-    "#212121", "#FFFFFF", "#E53935", "#D81B60", "#8E24AA", "#3949AB", "#1E88E5", "#00ACC1",
-    "#43A047", "#7CB342", "#FFEB3B", "#FFB300", "#FB8C00", "#6D4C41", "#9E9E9E"
-).map { AColor.parseColor(it) }
-
-@Composable
-fun BottomTools(act: ViewerActivity) {
-    val ui = act.ui
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 10.dp,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        modifier = Modifier.onGloballyPositioned { act.ui.bottomBarPx = it.size.height }) {
-        Column(Modifier.padding(bottom = bottomInset(ui))) {
-            // style strip
-            AnimatedVisibility(visible = ui.styleOpen && ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER && ui.tool != Tool.SIGNATURE && ui.tool != Tool.IMAGE && ui.tool != Tool.REDACT && ui.tool != Tool.EDIT_TEXT) {
-                StyleStrip(act)
-            }
-            // tools row
-            val tools = toolsFor(ui.category)
-            if (tools.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    tools.forEach { td ->
-                        ToolChip(td.icon, stringResource(td.label), ui.tool == td.tool) {
-                            act.selectTool(td.tool)
-                            if (ui.tool == Tool.SIGNATURE && ui.pendingSignature == null) ui.dlg = Dlg.Signature(-1, null)
-                            if (ui.tool == Tool.STAMP && ui.pendingStamp == null) ui.dlg = Dlg.Stamp(-1, null)
-                        }
-                    }
-                    if (ui.category == Category.SIGN) {
-                        ToolChip(Icons.Filled.Ballot, stringResource(R.string.fill_form), false) { ui.dlg = Dlg.Forms }
-                    }
-                    if (ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER && ui.tool != Tool.REDACT && ui.tool != Tool.EDIT_TEXT) {
-                        Spacer(Modifier.width(4.dp))
-                        val c = remember(ui.styleVersion) { act.docView.style.color }
-                        Box(
-                            Modifier.size(34.dp).clip(CircleShape).background(Color(c))
-                                .border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                .clickable { ui.styleOpen = !ui.styleOpen }
-                        )
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            }
-            // categories
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                CatButton(Icons.Filled.Visibility, stringResource(R.string.c_view), ui.category == Category.VIEW) {
-                    ui.category = Category.VIEW; act.selectTool(Tool.NONE)
-                }
-                CatButton(Icons.Filled.BorderColor, stringResource(R.string.c_annotate), ui.category == Category.ANNOTATE) {
-                    ui.category = Category.ANNOTATE; if (ui.tool != Tool.NONE) act.selectTool(Tool.NONE)
-                }
-                CatButton(Icons.Filled.Brush, stringResource(R.string.c_draw), ui.category == Category.DRAW) {
-                    ui.category = Category.DRAW; if (ui.tool != Tool.NONE) act.selectTool(Tool.NONE)
-                }
-                CatButton(Icons.Filled.Draw, stringResource(R.string.c_sign), ui.category == Category.SIGN) {
-                    ui.category = Category.SIGN; if (ui.tool != Tool.NONE) act.selectTool(Tool.NONE)
-                }
-                CatButton(Icons.Filled.Handyman, stringResource(R.string.c_tools), ui.category == Category.TOOLS) {
-                    ui.category = Category.TOOLS; if (ui.tool != Tool.NONE) act.selectTool(Tool.NONE)
-                }
-                CatButton(Icons.Filled.GridView, stringResource(R.string.c_pages), false) { ui.dlg = Dlg.Pages }
-            }
-        }
-    }
-}
-
-@Composable
-fun ToolChip(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    Column(
-        Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(14.dp)).background(bg).clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp).widthIn(min = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(icon, label, tint = fg, modifier = Modifier.size(22.dp))
-        Text(label, fontSize = 10.5.sp, color = fg, maxLines = 1)
-    }
-}
-
-@Composable
-fun CatButton(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
-    val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(
-        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            Modifier.clip(RoundedCornerShape(50)).background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                .padding(horizontal = 14.dp, vertical = 2.dp)
-        ) { Icon(icon, label, tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else fg, modifier = Modifier.size(22.dp)) }
-        Text(label, fontSize = 10.5.sp, color = fg, maxLines = 1, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-    }
-}
-
-@Composable
-fun StyleStrip(act: ViewerActivity) {
-    val ui = act.ui
-    val st = act.docView.style
-    val ver = ui.styleVersion
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            palette.forEach { c ->
-                val sel = remember(ver) { st.color } == c
-                Box(
-                    Modifier.padding(3.dp).size(if (sel) 32.dp else 28.dp).clip(CircleShape).background(Color(c))
-                        .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
-                        .clickable { act.setToolColor(c) }
-                )
-            }
-        }
-        val widthTools = setOf(Tool.PEN, Tool.HIGHLIGHTER, Tool.RECT, Tool.ELLIPSE, Tool.LINE, Tool.ARROW)
-        if (ui.tool in widthTools) {
-            var w by remember(ui.tool, ver) { mutableStateOf(st.width) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.thickness), fontSize = 12.sp, modifier = Modifier.width(64.dp))
-                Slider(value = w, onValueChange = { w = it; act.setToolWidth(it) },
-                    valueRange = if (ui.tool == Tool.HIGHLIGHTER) 6f..30f else 0.5f..12f, modifier = Modifier.weight(1f))
-                Text(String.format(Locale.US, "%.1f", w), fontSize = 12.sp, modifier = Modifier.width(36.dp))
-            }
-        }
-        if (ui.tool in setOf(Tool.PEN, Tool.RECT, Tool.ELLIPSE, Tool.LINE, Tool.ARROW)) {
-            var op by remember(ui.tool) { mutableStateOf(st.opacity) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.opacity), fontSize = 12.sp, modifier = Modifier.width(64.dp))
-                Slider(value = op, onValueChange = { op = it; st.opacity = it }, valueRange = 0.15f..1f, modifier = Modifier.weight(1f))
-                Text("${(op * 100).roundToInt()}%", fontSize = 12.sp, modifier = Modifier.width(36.dp))
-            }
-        }
-        if (ui.tool == Tool.MEASURE_DIST || ui.tool == Tool.MEASURE_AREA) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                Icon(Icons.Filled.Straighten, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.scale_now, act.session.measureScale.fmtLen(72f)), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { ui.dlg = Dlg.Calibrate }) { Text(stringResource(R.string.set_scale)) }
-            }
-            Text(stringResource(if (ui.tool == Tool.MEASURE_AREA) R.string.area_hint else R.string.measure_hint), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (ui.tool == Tool.RECT || ui.tool == Tool.ELLIPSE) {
-            var fill by remember(ui.tool) { mutableStateOf(st.fill != null) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = fill, onCheckedChange = { fill = it; st.fill = if (it) st.color else null })
-                Text(stringResource(R.string.fill_shape), fontSize = 13.sp)
-            }
-        }
-    }
-}
-
-@Composable
-fun TextSelectionPopup(act: ViewerActivity, anchor: PointF) {
-    val density = LocalDensity.current
-    val y = with(density) { (anchor.y - 64.dp.toPx()).coerceAtLeast(90.dp.toPx()) }
-    Surface(
-        shape = RoundedCornerShape(16.dp), shadowElevation = 10.dp, color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.offset { IntOffset(0, y.toInt()) }.fillMaxWidth().padding(horizontal = 12.dp)
-    ) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp)) {
-            PopupBtn(Icons.Filled.ContentCopy, R.string.copy) { act.copySelection() }
-            PopupBtn(Icons.Filled.BorderColor, R.string.t_highlight) { act.markupSelection(MarkupType.HIGHLIGHT) }
-            PopupBtn(Icons.Filled.FormatUnderlined, R.string.t_underline) { act.markupSelection(MarkupType.UNDERLINE) }
-            PopupBtn(Icons.Filled.FormatStrikethrough, R.string.t_strike) { act.markupSelection(MarkupType.STRIKEOUT) }
-            PopupBtn(Icons.Filled.Waves, R.string.t_squiggly) { act.markupSelection(MarkupType.SQUIGGLY) }
-            PopupBtn(Icons.Filled.Share, R.string.share) { act.shareText(act.selectionText()) }
-            PopupBtn(Icons.Filled.RecordVoiceOver, R.string.speak) { act.speakText(act.selectionText()) }
-            PopupBtn(Icons.Filled.AutoAwesome, R.string.ai_short) { val t = act.selectionText(); act.docView.clearTextSelection(); act.ui.textSel = null; act.ui.dlg = Dlg.Ai(t) }
-        }
-    }
-}
-
-@Composable
-fun PopupBtn(icon: ImageVector, label: Int, onClick: () -> Unit) {
-    Column(
-        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
-        Text(stringResource(label), fontSize = 11.sp)
-    }
-}
-
-@Composable
-fun AnnotPopup(act: ViewerActivity, a: Annot) {
-    var colors by remember(a.id) { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().padding(top = 100.dp), contentAlignment = Alignment.TopCenter) {
-        Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 10.dp) {
-            Column {
-                Row(Modifier.padding(4.dp)) {
-                    if (a is Annot.FreeText || a is Annot.Note || a is Annot.Replace) PopupBtn(Icons.Filled.Edit, R.string.edit) { act.editAnnot(a) }
-                    if (a !is Annot.Image && a !is Annot.Redact) PopupBtn(Icons.Filled.Palette, R.string.color) { colors = !colors }
-                    PopupBtn(Icons.Filled.Delete, R.string.delete) {
-                        act.session.removeAnnot(a); act.docView.annots = act.session.annots; act.docView.selectAnnot(null)
-                    }
-                    PopupBtn(Icons.Filled.Close, R.string.close) { act.docView.selectAnnot(null) }
-                }
-                if (colors) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(6.dp)) {
-                        palette.forEach { c ->
-                            Box(Modifier.padding(3.dp).size(28.dp).clip(CircleShape).background(Color(c)).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                .clickable {
-                                    val n: Annot = when (a) {
-                                        is Annot.Ink -> a.copy(color = c); is Annot.Markup -> a.copy(color = c)
-                                        is Annot.Shape -> a.copy(color = c); is Annot.FreeText -> a.copy(color = c)
-                                        is Annot.Note -> a.copy(color = c); is Annot.Stamp -> a.copy(color = c)
-                                        is Annot.Image -> a
-                                        is Annot.Replace -> a.copy(color = c); is Annot.Measure -> a.copy(color = c)
-                                        is Annot.Redact -> a
-                                    }
-                                    act.session.replaceAnnot(a, n); act.docView.annots = act.session.annots; act.ui.selected = n
-                                })
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Print adapter that streams an existing PDF file. */
-class FilePrintAdapter(private val file: File, private val name: String) : android.print.PrintDocumentAdapter() {
-    override fun onLayout(old: PrintAttributes?, new: PrintAttributes?, cancel: android.os.CancellationSignal?, cb: LayoutResultCallback, extras: Bundle?) {
-        if (cancel?.isCanceled == true) { cb.onLayoutCancelled(); return }
-        cb.onLayoutFinished(android.print.PrintDocumentInfo.Builder(name).setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), true)
-    }
-    override fun onWrite(pages: Array<out android.print.PageRange>?, dest: android.os.ParcelFileDescriptor, cancel: android.os.CancellationSignal?, cb: WriteResultCallback) {
-        try {
-            file.inputStream().use { i -> java.io.FileOutputStream(dest.fileDescriptor).use { i.copyTo(it) } }
-            cb.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES))
-        } catch (e: Exception) { cb.onWriteFailed(e.message) }
-    }
-}

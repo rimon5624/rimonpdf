@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="bg">#181213</color>
+    <color name="widget_bg">#221A1B</color>
+    <color name="widget_btn2">#4A3D3C</color>
+    <color name="widget_text">#F0DEDD</color>
 </resources>

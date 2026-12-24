@@ -223,6 +223,12 @@ class PdfDocView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Real page sizes arrived after a quick open: same page stays in view. */
+    fun onSizesMeasured() {
+        val p = if (pendingGoto >= 0) pendingGoto else currentPage
+        relayout(); cache.evictAll(); clearDetail(); goToPage(p, false); invalidate()
+    }
+
     fun release() { engine?.close(); engine = null; cache.evictAll(); tiles.clear() }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

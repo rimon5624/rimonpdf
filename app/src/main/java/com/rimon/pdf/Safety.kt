@@ -80,7 +80,7 @@ object Drafts {
         val temp = Regex("(m|idx|unlock|append|compare|extract)_.*\\.pdf|ai_page\\.pdf|scanedit_src\\.pdf")
         ctx.cacheDir.listFiles()?.forEach { f -> if (f.isFile && temp.matches(f.name) && f.lastModified() < started) f.delete() }
         // may still be needed by another app or by a scan that is being edited
-        for (n in listOf("share", "scanout", "thumbtmp", "imgin", "scanin", "scanedit", "scanwork", "pdfbox_tmp"))
+        for (n in listOf("share", "scanout", "thumbtmp", "imgin", "scanin", "scanedit", "scanwork", "pdfbox_tmp", "camscan", "update"))
             File(ctx.cacheDir, n).walkBottomUp().forEach { f -> if (now - f.lastModified() > 2 * 86_400_000L) f.delete() }
     }
 }

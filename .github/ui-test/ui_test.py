@@ -129,8 +129,22 @@ def back(wait=1.2):
     sh("input keyevent 4"); time.sleep(wait)
 
 
+RA = """#!/system/bin/sh
+# runs a command inside the app's private folder and gives new files back to the app
+cd /data/data/%s || exit 1
+"$@"; r=$?
+o=$(stat -c %%u:%%g .); c=$(ls -Zd . | cut -d" " -f1)
+for d in files shared_prefs no_backup; do [ -d $d ] && chown -R $o $d && chcon -R $c $d; done
+exit $r
+""" % PKG
+
+
 def setup():
     log("== setup")
+    # the tests run on the real (minified, not debuggable) build, so private files are reached as root
+    adb("root"); time.sleep(3); adb("wait-for-device")
+    open("/tmp/ra", "w", newline="\n").write(RA); adb("push", "/tmp/ra", "/data/local/tmp/ra")
+    log("  adb user: " + sh("id -u").strip())
     sh("cmd overlay enable com.android.internal.systemui.navbar.threebutton")
     sh("cmd overlay disable com.android.internal.systemui.navbar.gestural")
     sh("settings put global window_animation_scale 0")
@@ -142,15 +156,15 @@ def setup():
     log("  app locale: " + sh(f"cmd locale get-app-locales {PKG} --user 0").strip())
     # skip the first-run language picker; give the app a sample file
     prefs = ('<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map>\n'
-             '<boolean name="lang_chosen" value="true" />\n</map>\n')
+             '<boolean name="lang_chosen" value="true" />\n<boolean name="auto_update" value="false" />\n</map>\n')
     with open("/tmp/rimonpdf.xml", "w") as f:
         f.write(prefs)
     adb("push", "/tmp/rimonpdf.xml", "/data/local/tmp/rimonpdf.xml")
     adb("push", ".github/ui-test/sample.pdf", "/data/local/tmp/sample.pdf")
     sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(3)
     sh(f"am force-stop {PKG}")
-    sh(f"run-as {PKG} sh -c 'mkdir -p shared_prefs files && cp /data/local/tmp/rimonpdf.xml shared_prefs/rimonpdf.xml && cp /data/local/tmp/sample.pdf files/sample.pdf'")
-    log("  files: " + sh(f"run-as {PKG} ls files shared_prefs").replace("\n", " "))
+    sh(f"sh /data/local/tmp/ra sh -c 'mkdir -p shared_prefs files && cp /data/local/tmp/rimonpdf.xml shared_prefs/rimonpdf.xml && cp /data/local/tmp/sample.pdf files/sample.pdf'")
+    log("  files: " + sh(f"sh /data/local/tmp/ra ls files shared_prefs").replace("\n", " "))
     sh(f"cmd locale set-app-locales {PKG} --user 0 --locales iw-IL")
     log("  app locale after first launch: " + sh(f"cmd locale get-app-locales {PKG} --user 0").strip())
 
@@ -182,22 +196,25 @@ def make_images():
     log(f"  test images: tilted 3000x4000 {os.path.getsize('/tmp/tilted.jpg') // 1024} KB, big 6000x8000 {os.path.getsize('/tmp/big.jpg') // 1024} KB")
 
 
+EXTRA_PREFS = ""
+
+
 def set_prefs(quality, opts):
     import json, html
     prefs = ('<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map>\n'
-             '<boolean name="lang_chosen" value="true" />\n'
+             '<boolean name="lang_chosen" value="true" />\n<boolean name="auto_update" value="false" />\n' + EXTRA_PREFS +
              f'<string name="img_quality">{quality}</string>\n'
              f'<string name="scan_opts">{html.escape(json.dumps(opts))}</string>\n</map>\n')
     with open("/tmp/rimonpdf.xml", "w") as f:
         f.write(prefs)
     sh(f"am force-stop {PKG}")
     adb("push", "/tmp/rimonpdf.xml", "/data/local/tmp/rimonpdf.xml")
-    sh(f"run-as {PKG} cp /data/local/tmp/rimonpdf.xml shared_prefs/rimonpdf.xml")
+    sh(f"sh /data/local/tmp/ra cp /data/local/tmp/rimonpdf.xml shared_prefs/rimonpdf.xml")
 
 
 def share_image(local, name):
     adb("push", local, f"/data/local/tmp/{name}")
-    sh(f"run-as {PKG} cp /data/local/tmp/{name} files/{name}")
+    sh(f"sh /data/local/tmp/ra cp /data/local/tmp/{name} files/{name}")
     sh(f"am start -W -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM "
        f"content://{PKG}.files/files/{name} -n {PKG}/.MainActivity")
 
@@ -214,7 +231,7 @@ def wait_for(labels, secs):
 
 def finish_save(tag):
     """Save → (system 'save as' picker → back = keep inside the app) → result sheet; then pull the PDF."""
-    sh(f"run-as {PKG} rm -rf files/scans")
+    sh(f"sh /data/local/tmp/ra rm -rf files/scans")
     tap("שמירה", exact=True, wait=1)
     t0 = time.time()
     got = wait_for(["סיום", "Save", "SAVE", "שמירה"], 240)
@@ -223,10 +240,10 @@ def finish_save(tag):
     back(3)
     wait_for(["פתיחה"], 30)
     shot(f"{tag}_result")
-    lst = sh(f"run-as {PKG} sh -c 'ls files/scans/*/*.pdf'").split()
+    lst = sh(f"sh /data/local/tmp/ra sh -c 'ls files/scans/*/*.pdf'").split()
     log(f"  saved: {lst}")
     if lst:
-        sh(f"run-as {PKG} cat '{lst[0]}' > /data/local/tmp/{tag}.pdf")
+        sh(f"sh /data/local/tmp/ra cat '{lst[0]}' > /data/local/tmp/{tag}.pdf")
         adb("pull", f"/data/local/tmp/{tag}.pdf", os.path.join(OUT, f"{tag}.pdf"))
         analyze(os.path.join(OUT, f"{tag}.pdf"), tag)
 
@@ -321,10 +338,10 @@ def pick_in_system_picker(name):
 
 
 def pull_newest_doc(tag):
-    lst = sh(f"run-as {PKG} sh -c 'ls -t files/docs/*.pdf'").split()
+    lst = sh(f"sh /data/local/tmp/ra sh -c 'ls -t files/docs/*.pdf'").split()
     log(f"  docs: {lst[:3]}")
     if lst:
-        sh(f"run-as {PKG} cat '{lst[0]}' > /data/local/tmp/{tag}.pdf")
+        sh(f"sh /data/local/tmp/ra cat '{lst[0]}' > /data/local/tmp/{tag}.pdf")
         adb("pull", f"/data/local/tmp/{tag}.pdf", os.path.join(OUT, f"{tag}.pdf"))
         analyze(os.path.join(OUT, f"{tag}.pdf"), tag)
 
@@ -342,7 +359,7 @@ def images_tests():
     sh(f"cmd uimode night no")
     for case in ("untouched", "auto"):
         set_prefs("LOSSLESS", {"review": True})
-        sh(f"run-as {PKG} rm -rf files/docs")
+        sh(f"sh /data/local/tmp/ra rm -rf files/docs")
         sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(3)
         if not tap("תמונות ל-PDF", exact=True, wait=2):
             log("  !! images-to-PDF button not found"); continue
@@ -370,7 +387,7 @@ def images_tests():
             shot("light_34_insert_crop")
         tap("שמירה", exact=True, wait=6)
         shot("light_35_insert_placed")
-        log("  images in app: " + sh(f"run-as {PKG} ls -l files/images").replace("\n", " | "))
+        log("  images in app: " + sh(f"sh /data/local/tmp/ra ls -l files/images").replace("\n", " | "))
     else:
         log("  !! image tool not reached")
 
@@ -433,15 +450,18 @@ def run(mode):
 
 if __name__ == "__main__":
     t0 = time.time()
+    bad = []
     try:
         setup()
         if "--no-safety" not in sys.argv:
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             sys.modules["ui_test"] = sys.modules["__main__"]
             import safety_test
-            safety_test.run()
+            bad += safety_test.run()
+            import features_test
+            bad += features_test.run()
         if "--safety-only" in sys.argv:
-            raise SystemExit(0)
+            raise SystemExit(1 if bad else 0)
         try:
             images_tests()
         except Exception as e:
@@ -462,5 +482,8 @@ if __name__ == "__main__":
         with open(os.path.join(OUT, "crash_log.txt"), "w", encoding="utf-8") as f:
             f.write(crashes)
         log("crash buffer: " + ("EMPTY" if PKG not in crashes else "HAS RIMONPDF CRASHES"))
+        if PKG in crashes:
+            bad.append("crash")
         log(f"done in {int(time.time() - t0)}s")
         REPORT.close()
+    sys.exit(1 if bad else 0)

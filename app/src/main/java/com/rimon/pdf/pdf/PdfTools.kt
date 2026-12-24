@@ -57,6 +57,16 @@ object PdfTools {
     /** The file carries at least one digital signature (editing it makes the signature invalid). */
     fun isSigned(file: File): Boolean = try { PdfOps.load(file).use { it.signatureDictionaries.isNotEmpty() } } catch (e: Throwable) { false }
 
+    class Facts(val security: Security, val signed: Boolean, val existing: List<ExistingAnnot>, val outline: List<OutlineEntry>)
+
+    /** Everything the viewer needs besides the pictures of the pages, in one pass over the file. */
+    fun facts(file: File): Facts = PdfOps.load(file).use { d ->
+        Facts(if (d.isEncrypted) Security.RESTRICTED else Security.NONE,
+            try { d.signatureDictionaries.isNotEmpty() } catch (e: Exception) { false },
+            try { PdfOps.readExisting(d) } catch (e: Exception) { emptyList() },
+            try { PdfOps.outline(d) } catch (e: Exception) { emptyList() })
+    }
+
     /** Opens the finished file again before it replaces anything. */
     fun check(file: File, password: String?, pages: Int) {
         val n = PdfOps.load(file, password).use { it.numberOfPages }

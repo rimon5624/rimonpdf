@@ -20,6 +20,7 @@ import java.io.FileOutputStream
 data class SearchResult(val page: Int, val rect: RectF, val snippet: String)
 
 class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
+    private companion object { const val MAX_HISTORY = 400L * 1024 * 1024 }
 
     // ---------------- observable state ----------------
     var title by mutableStateOf("")
@@ -65,6 +66,7 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         private set
     var onEngine: ((RenderEngine, Boolean) -> Unit)? = null
     var onTextReady: ((Int) -> Unit)? = null
+    var onSizes: (() -> Unit)? = null
 
     private var workDir = Drafts.newDir(ctx)
     private var version = 0
@@ -151,20 +153,17 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
                     error = ctx.getString(R.string.file_missing); loading = false; return@launch
                 }
                 originalFile = cur
-                val sec = withContext(Dispatchers.IO) { PdfTools.security(cur) }
-                when (sec) {
-                    Security.PASSWORD -> needPassword = true
-                    Security.RESTRICTED -> {
-                        // owner-restricted only: open a working copy without the restrictions
-                        restricted = true
-                        val dst = nextFile()
-                        withContext(Dispatchers.IO) { PdfTools.stripSecurity(cur, dst) }
-                        cur = dst
-                        openEngine(cur, keep = false)
+                // show the pages first; everything that needs a full analysis of the file follows in the background
+                try { openEngine(cur, keep = false) } catch (e: SecurityException) {
+                    when (withContext(Dispatchers.IO) { PdfTools.security(cur) }) {
+                        Security.PASSWORD -> needPassword = true
+                        else -> { stripRestrictions(); openEngine(cur, keep = false) }
                     }
-                    Security.NONE -> openEngine(cur, keep = false)
+                } catch (e: java.io.IOException) {
+                    // encrypted files are reported in different ways; anything else here is a damaged file
+                    if (withContext(Dispatchers.IO) { PdfTools.security(cur) } == Security.PASSWORD) needPassword = true
+                    else error = ctx.getString(R.string.file_damaged)
                 }
-                if (sec != Security.PASSWORD) { val o = originalFile; signed = withContext(Dispatchers.IO) { o != null && PdfTools.isSigned(o) } }
             } catch (e: SecurityException) {
                 needPassword = true
             } catch (e: Throwable) {
@@ -216,9 +215,19 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** Owner-restricted only: work on a copy without the restrictions. */
+    private suspend fun stripRestrictions() {
+        restricted = true
+        val src = cur; val dst = nextFile()
+        withContext(Dispatchers.IO) { PdfTools.stripSecurity(src, dst) }
+        cur = dst
+    }
+
     private suspend fun openEngine(file: File, keep: Boolean) {
-        val e = withContext(Dispatchers.IO) { RenderEngine.open(file) }
+        val known = if (keep) engine?.pageSizes else null
+        val e = withContext(Dispatchers.IO) { RenderEngine.open(file, known) }
         engine = e
+        e.measureRest { changed -> if (changed) scope.launch(Dispatchers.Main) { if (engine === e) { engineVersion++; onSizes?.invoke() } } }
         pageCount = e.pageCount
         engineVersion++
         resetText()
@@ -226,13 +235,28 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         refreshMeta()
     }
 
+    /** Analysis of [cur] finished (bookmarks, form fields, signatures, restrictions). */
+    private var metaJob: Job? = null
+
+    /** Signatures and restrictions must be known before anything is written. */
+    suspend fun awaitMeta() { metaJob?.join() }
+
     private fun refreshMeta() {
         val f = cur
-        scope.launch {
-            val ex = withContext(Dispatchers.IO) { try { PdfOps.readExisting(f) } catch (e: Throwable) { emptyList() } }
-            if (f == cur) { existing = ex; hasForm = ex.any { it.subtype == "Widget" && it.fieldName != null } }
-            val ol = withContext(Dispatchers.IO) { try { PdfOps.outline(f) } catch (e: Throwable) { emptyList() } }
-            if (f == cur) outline = ol
+        metaJob = scope.launch {
+            val m = withContext(Dispatchers.IO) { try { PdfTools.facts(f) } catch (e: Throwable) { null } } ?: return@launch
+            if (f != cur) return@launch
+            existing = m.existing; hasForm = m.existing.any { it.subtype == "Widget" && it.fieldName != null }
+            outline = m.outline
+            if (f == originalFile) signed = m.signed
+            if (m.security == Security.RESTRICTED && f == originalFile) {
+                restricted = true
+                val dst = nextFile()
+                try {
+                    withContext(Dispatchers.IO) { PdfTools.stripSecurity(f, dst) }
+                    if (f == cur) { cur = dst; engine?.let { openEngine(dst, keep = true) } }
+                } catch (e: Exception) { e.printStackTrace() }
+            }
         }
     }
 
@@ -262,7 +286,16 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
 
     private fun pushUndo(e: Entry) {
         undoStack.add(e); if (undoStack.size > 80) undoStack.removeAt(0)
-        redoStack.clear(); updateFlags()
+        redoStack.clear(); trimHistory(); updateFlags()
+    }
+
+    /** Each file operation keeps a full copy for undo: limit the total size and delete copies nobody can reach. */
+    private fun trimHistory() {
+        fun files() = (undoStack + redoStack).filterIsInstance<Entry.FileChange>().flatMap { listOf(it.beforeFile, it.afterFile) }.toSet()
+        while (undoStack.size > 1 && files().sumOf { it.length() } > MAX_HISTORY) undoStack.removeAt(0)
+        val keep = files() + listOfNotNull(cur, originalFile)
+        val dir = workDir
+        draftScope.launch { dir.listFiles()?.forEach { if (it.name.matches(Regex("v\\d+\\.pdf")) && it !in keep && it.lastModified() < System.currentTimeMillis() - 60_000) it.delete() } }
     }
 
     private fun updateFlags() { canUndo = undoStack.isNotEmpty(); canRedo = redoStack.isNotEmpty() }
@@ -380,6 +413,7 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         val own = busy == null
         if (own) busy = ctx.getString(R.string.saving)
         return try {
+            awaitMeta()
             val f = finalFile()
             val fileAtSave = cur; val pages = pageCount; val pw = protectPassword; val dir = workDir
             // the draft stays on disk until the new file was written and read back successfully
@@ -479,21 +513,23 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         if (query.isEmpty()) return
         val f = cur
         val hasRtl = query.any { isRtlChar(it) }
-        val variants = listOfNotNull(query.lowercase(), if (hasRtl) query.lowercase().reversed() else null).distinct()
+        val folded = foldText(query).text
+        if (folded.isBlank()) return
+        val variants = listOfNotNull(folded, if (hasRtl) folded.reversed() else null).distinct()
         searchJob = scope.launch {
             searching = true
             val found = ArrayList<SearchResult>()
             for (p in 0 until pageCount) {
                 if (!isActive) break
                 val t = pageText(p) ?: loadText(f, p)?.also { pt -> synchronized(textCache) { textCache[p] = pt } } ?: continue
-                val hay = t.text.lowercase()
+                val fold = foldText(t.text); val hay = fold.text
                 for (v in variants) {
                     var idx = hay.indexOf(v)
                     while (idx >= 0) {
-                        val gIdx = (idx until idx + v.length).map { t.map[it] }.filter { it >= 0 }
+                        val gIdx = (fold.map[idx]..fold.map[idx + v.length - 1]).map { t.map[it] }.filter { it >= 0 }
                         if (gIdx.isNotEmpty()) {
                             t.lineRects(t.glyphRange(gIdx.min(), gIdx.max())).forEach { r ->
-                                val s = (idx - 30).coerceAtLeast(0); val e = (idx + v.length + 30).coerceAtMost(t.text.length)
+                                val s = (fold.map[idx] - 30).coerceAtLeast(0); val e = (fold.map[idx + v.length - 1] + 31).coerceAtMost(t.text.length)
                                 val snip = t.text.substring(s, e).replace('\n', ' ')
                                 val res = SearchResult(p, r, if (hasRtl) visualToLogical(snip) else snip)
                                 found.add(res)

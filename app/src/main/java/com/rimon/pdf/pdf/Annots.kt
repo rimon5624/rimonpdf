@@ -196,7 +196,7 @@ class PageText(val glyphs: List<Glyph>) {
                 }
             }
             sb.append(g.ch); repeat(g.ch.length) { m.add(i) }
-            prev = g
+            if (!isMark(g.ch)) prev = g          // vowel points sit under the letter and say nothing about word gaps
         }
         text = sb.toString(); map = m.toIntArray()
     }
@@ -258,6 +258,34 @@ class PageText(val glyphs: List<Glyph>) {
             visualToLogical(sb.toString())
         }
     }
+}
+
+private fun isMark(s: String) = s.isNotEmpty() && s.all { isNiqqud(it) }
+
+/** Hebrew vowel points and cantillation marks (not maqaf, paseq or sof pasuq). */
+fun isNiqqud(c: Char) = c in '\u0591'..'\u05BD' || c == '\u05BF' || c == '\u05C1' || c == '\u05C2' || c == '\u05C4' || c == '\u05C5' || c == '\u05C7'
+
+/** Text prepared for searching; map[i] = index in the original text. */
+class Folded(val text: String, val map: IntArray)
+
+/** Lower case, without niqqud, with one form for quotes and hyphens; letters with a built-in point are taken apart. */
+fun foldText(s: String): Folded {
+    val sb = StringBuilder(s.length); val m = IntArray(s.length * 3 + 1)
+    for (i in s.indices) {
+        val c = s[i]
+        val parts = if (c in '\uFB1D'..'\uFB4F') java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFKD) else null
+        for (p in parts ?: c.toString()) {
+            if (isNiqqud(p) || p == '\u200E' || p == '\u200F' || p == '\u00AD') continue
+            val q = when (p) {
+                '\u05F4', '\u201C', '\u201D', '\u201E' -> '"'
+                '\u05F3', '\u2018', '\u2019' -> '\''
+                '\u05BE', '\u2010', '\u2011' -> '-'
+                else -> p.lowercaseChar()
+            }
+            if (sb.length < m.size) { m[sb.length] = i; sb.append(q) }
+        }
+    }
+    return Folded(sb.toString(), m.copyOf(sb.length))
 }
 
 fun isRtlChar(c: Char) = c in '֐'..'ࣿ' || c in 'יִ'..'﷿' || c in 'ﹰ'..'﻿'

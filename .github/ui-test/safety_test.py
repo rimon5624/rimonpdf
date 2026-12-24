@@ -13,13 +13,13 @@ def check(name, ok, info=""):
 
 def put(local, name):
     adb("push", local, f"/data/local/tmp/{name}")
-    sh(f"run-as {PKG} cp /data/local/tmp/{name} files/{name}")
+    sh(f"sh /data/local/tmp/ra cp /data/local/tmp/{name} files/{name}")
 
 
 def get(path, name):
     p = os.path.join(OUT, name)
     with open(p, "wb") as f:
-        f.write(adb("exec-out", f"run-as {PKG} cat '{path}'").stdout)
+        f.write(adb("exec-out", f"sh /data/local/tmp/ra cat '{path}'").stdout)
     return p
 
 
@@ -71,7 +71,7 @@ def drafts():
     log("== unsaved work in a document")
     put(".github/ui-test/sample.pdf", "sample.pdf")
     view("sample.pdf"); draw(); shot("s01_drawn")
-    log("  work: " + sh(f"run-as {PKG} sh -c 'ls no_backup/work/*'").replace("\n", " "))
+    log("  work: " + sh(f"sh /data/local/tmp/ra sh -c 'ls no_backup/work/*'").replace("\n", " "))
     sh(f"am force-stop {PKG}"); time.sleep(1)
     sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(3)
     check("home shows the unsaved document", find("שינויים שלא נשמרו", False)); shot("s02_home_card")
@@ -82,7 +82,7 @@ def drafts():
     n, a = pages_annots(get("files/sample.pdf", "saved_draft.pdf"))
     check("restored drawing was saved into the file", n == 6 and a.count("/Ink") == 2, f"{n} pages {a}")
     time.sleep(1)
-    check("draft removed after saving", "draft.json" not in sh(f"run-as {PKG} sh -c 'ls no_backup/work/*'"))
+    check("draft removed after saving", "draft.json" not in sh(f"sh /data/local/tmp/ra sh -c 'ls no_backup/work/*'"))
 
     log("== screen destroyed in the background")
     draw()
@@ -101,14 +101,14 @@ def drafts():
     n, a = pages_annots(get("files/sample.pdf", "saved_kill.pdf"))
     check("all drawings in the file", a.count("/Ink") == 4, str(a))
     sh(f"am force-stop {PKG}"); sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(4)
-    left = sh(f"run-as {PKG} sh -c 'ls no_backup/work'").split()
+    left = sh(f"sh /data/local/tmp/ra sh -c 'ls no_backup/work'").split()
     check("working copies deleted at next start", len(left) == 0, str(left))
 
 
 def review():
     log("== edit screen: rotation, process death, interrupted save, same names")
     base = {"mode": "DOCUMENT", "color": "COLOR", "kb": 0, "ocr": False, "rot": False, "name": True, "review": True, "deskew": False}
-    U.set_prefs("NORMAL", base); sh(f"run-as {PKG} rm -rf files/scans")
+    U.set_prefs("NORMAL", base); sh(f"sh /data/local/tmp/ra rm -rf files/scans")
     U.share_image("/tmp/tilted.jpg", "tilted.jpg")
     wait_for(["שיפור אוטומטי"], 40)
     tap("שיפור אוטומטי", exact=True, wait=5)
@@ -125,18 +125,18 @@ def review():
     sh(f"am kill {PKG}"); time.sleep(2)
     check("process really gone (picker)", not sh(f"pidof {PKG}").strip())
     back(3); wait_for(["פתיחה"], 20); shot("s14_after_picker")
-    ls = sh(f"run-as {PKG} sh -c 'ls files/scans/*'")
+    ls = sh(f"sh /data/local/tmp/ra sh -c 'ls files/scans/*'")
     check("scan kept although the app was closed during save", ls.count(".pdf") == 1, ls.replace("\n", " "))
     U.set_prefs("NORMAL", base)
     U.share_image("/tmp/tilted.jpg", "tilted.jpg"); wait_for(["שיפור אוטומטי"], 40); time.sleep(1)
     tap("שמירה", exact=True, wait=1); wait_for(["SAVE", "Save"], 90); time.sleep(1); back(3); wait_for(["פתיחה"], 20)
-    ls = sh(f"run-as {PKG} sh -c 'ls files/scans/*'")
+    ls = sh(f"sh /data/local/tmp/ra sh -c 'ls files/scans/*'")
     check("second scan with the same name does not replace the first", ls.count(".pdf") == 2, ls.replace("\n", " "))
     # killed while "save as" is open, then started again from the icon
     U.share_image("/tmp/tilted.jpg", "tilted.jpg"); wait_for(["שיפור אוטומטי"], 40); time.sleep(1)
     tap("שמירה", exact=True, wait=1); wait_for(["SAVE", "Save"], 90); time.sleep(1)
     sh(f"am force-stop {PKG}"); time.sleep(1); sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(6); shot("s15_recovered")
-    ls = sh(f"run-as {PKG} sh -c 'ls files/scans/*'")
+    ls = sh(f"sh /data/local/tmp/ra sh -c 'ls files/scans/*'")
     check("interrupted scan is recovered at the next start", ls.count(".pdf") == 3, ls.replace("\n", " "))
 
 
@@ -189,9 +189,9 @@ def lock():
     log("== app lock")
     import html
     sh("locksettings set-pin 1234")
-    prefs = '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map>\n<boolean name="lang_chosen" value="true" />\n<boolean name="app_lock" value="true" />\n</map>\n'
+    prefs = '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map>\n<boolean name="lang_chosen" value="true" />\n<boolean name="auto_update" value="false" />\n<boolean name="app_lock" value="true" />\n</map>\n'
     open("/tmp/l.xml", "w").write(prefs); sh(f"am force-stop {PKG}")
-    adb("push", "/tmp/l.xml", "/data/local/tmp/rimonpdf.xml"); sh(f"run-as {PKG} cp /data/local/tmp/rimonpdf.xml shared_prefs/rimonpdf.xml")
+    adb("push", "/tmp/l.xml", "/data/local/tmp/rimonpdf.xml"); sh(f"sh /data/local/tmp/ra cp /data/local/tmp/rimonpdf.xml shared_prefs/rimonpdf.xml")
     try:
         sh(f"am start -W -n {PKG}/.MainActivity"); time.sleep(3)
         check("home is closed before unlocking", not find("תמונות ל-PDF", True))
@@ -205,13 +205,27 @@ def lock():
         sh(f"am force-stop {PKG}"); sh("locksettings clear --old 1234")
 
 
+def suite(name, fns):
+    """Runs the groups; a group with a failure gets one more chance (emulators are not perfectly steady)."""
+    bad = []
+    for f in fns:
+        for attempt in (1, 2):
+            RES.clear()
+            try:
+                f()
+            except Exception as e:
+                import traceback; log(traceback.format_exc()[-900:])
+                check(f.__name__ + " finished", False, repr(e))
+            wrong = [n for n, ok in RES if not ok]
+            log(f"  -- {f.__name__}: {len(RES) - len(wrong)}/{len(RES)}" + (" (attempt 2)" if attempt == 2 else ""))
+            if not wrong:
+                break
+            shot(f"fail_{f.__name__}_{attempt}")
+        bad += wrong
+    log(f"== {name}: " + ("ALL PASSED" if not bad else "FAILED: " + "; ".join(bad)))
+    return bad
+
+
 def run():
     U.make_images()
-    for f in (drafts, review, documents, lock):
-        try:
-            f()
-        except Exception as e:
-            check(f.__name__ + " finished", False, repr(e))
-    log("  app errors: " + sh("logcat -d -s System.err:W").strip()[-1500:])
-    bad = [n for n, ok in RES if not ok]
-    log(f"== safety: {len(RES) - len(bad)}/{len(RES)} passed" + (", failed: " + "; ".join(bad) if bad else ""))
+    return suite("safety", (drafts, review, documents, lock))

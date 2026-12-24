@@ -76,7 +76,13 @@ class MainActivity : AppCompatActivity() {
     var drafts by mutableStateOf(listOf<Draft>())
     val scan by lazy { ScanController(this) }
 
-    companion object { const val ACTION_SCAN = "com.rimon.pdf.SCAN" }
+    companion object {
+        const val ACTION_SCAN = "com.rimon.pdf.SCAN"
+        const val ACTION_OPEN = "com.rimon.pdf.OPEN"
+        const val ACTION_RECENT = "com.rimon.pdf.RECENT"
+    }
+
+    val cameraLauncher = registerForActivityResult(CameraScan()) { uris -> scan.onCamera(uris) }
 
     val scanSaveLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri -> scan.onAskSaved(uri) }
 
@@ -97,7 +103,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == ACTION_SCAN) scan.showOptions = true
+        handleAction(intent)
         handleShared(intent)
     }
     private var pendingOutput: File? = null
@@ -198,7 +204,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (locked) askUnlock()
-        if (intent?.action == ACTION_SCAN && savedInstanceState == null) scan.showOptions = true
+        if (savedInstanceState == null) handleAction(intent)
+        maintenance()
         if (savedInstanceState == null) { scan.recoverPending(); handleShared(intent) }
         else {
             // the system re-created the screen: bring back the work that was in progress
@@ -221,11 +228,94 @@ class MainActivity : AppCompatActivity() {
         if (Prefs.appLock) window.addFlags(w) else window.clearFlags(w)
     }
 
+    // ---------------- widget, tile and shortcut ----------------
+    private var afterUnlock: (() -> Unit)? = null
+    private fun handleAction(i: Intent?) {
+        val act: () -> Unit = when (i?.action) {
+            ACTION_SCAN -> { { scan.showOptions = true } }
+            ACTION_OPEN -> { { openLauncher.launch(arrayOf("application/pdf")) } }
+            // only files that are already in the recent list
+            ACTION_RECENT -> { val r = Prefs.recents().firstOrNull { it.uri == i.dataString } ?: return; { openRecent(r) } }
+            else -> return
+        }
+        i.action = null
+        if (locked) afterUnlock = act else act()
+    }
+
+    // ---------------- maintenance ----------------
+    var update by mutableStateOf<Update?>(null)
+    var updateProgress by mutableStateOf<Int?>(null)
+    var crashFound by mutableStateOf(false)
+    private var updateFile: File? = null
+
+    private fun maintenance() {
+        lifecycleScope.launch {
+            crashFound = withContext(Dispatchers.IO) { CrashLog.hasNew(this@MainActivity) }
+            if (Prefs.autoUpdateCheck && Prefs.languageChosen && System.currentTimeMillis() - Prefs.lastUpdateCheck > 86_400_000L)
+                update = withContext(Dispatchers.IO) { try { Updater.check(this@MainActivity) } catch (e: Exception) { null } }
+        }
+    }
+
+    fun checkUpdate() {
+        lifecycleScope.launch {
+            busy = getString(R.string.update_checking)
+            val r = withContext(Dispatchers.IO) { runCatching { Updater.check(this@MainActivity) } }
+            busy = null
+            update = r.getOrNull()
+            if (r.isFailure) toast(R.string.update_failed) else if (update == null) toast(R.string.update_none)
+        }
+    }
+
+    fun installUpdate() {
+        val u = update ?: return
+        updateFile?.takeIf { it.exists() }?.let { Updater.install(this, it); return }
+        lifecycleScope.launch {
+            updateProgress = 0
+            val f = withContext(Dispatchers.IO) { try { Updater.download(this@MainActivity, u) { p -> runOnUiThread { updateProgress = p } } } catch (e: Exception) { null } }
+            updateProgress = null
+            if (f == null) { toast(R.string.update_failed); return@launch }
+            updateFile = f
+            if (!Updater.install(this@MainActivity, f)) Toast.makeText(this@MainActivity, R.string.update_allow, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun shareCrash() {
+        CrashLog.markShown(this); crashFound = false
+        val f = CrashLog.export(this) ?: run { toast(R.string.crash_none); return }
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(this, "$packageName.files", f))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), getString(R.string.crash_share)))
+    }
+
+    private var backupPassword: CharArray? = null
+    private val backupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val pw = backupPassword; backupPassword = null
+        if (uri != null && pw != null) lifecycleScope.launch {
+            busy = getString(R.string.working)
+            val ok = withContext(Dispatchers.IO) {
+                val tmp = File(cacheDir, "share/backup.tmp").apply { parentFile?.mkdirs() }
+                try { tmp.outputStream().use { Backup.write(this@MainActivity, Prefs.raw, pw, it) }; SafeIo.copyToUri(this@MainActivity, tmp, uri); true } catch (e: Exception) { e.printStackTrace(); false } finally { tmp.delete() }
+            }
+            busy = null; toast(if (ok) R.string.saved else R.string.save_failed)
+        }
+    }
+    private val restoreLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val pw = backupPassword; backupPassword = null
+        if (uri != null && pw != null) lifecycleScope.launch {
+            busy = getString(R.string.working)
+            val e = withContext(Dispatchers.IO) { runCatching { contentResolver.openInputStream(uri)!!.use { Backup.restore(this@MainActivity, Prefs.raw, pw, it) } }.exceptionOrNull() }
+            busy = null
+            toast(when (e) { null -> R.string.backup_restored; is Backup.WrongPassword -> R.string.wrong_password; else -> R.string.backup_invalid })
+            if (e == null) { com.rimon.pdf.ui.applyNightMode(); recreate() }
+        }
+    }
+    fun backup(pw: String) { backupPassword = pw.toCharArray(); backupLauncher.launch("RimonPDF_backup.rbk") }
+    fun restoreBackup(pw: String) { backupPassword = pw.toCharArray(); restoreLauncher.launch(arrayOf("*/*")) }
+
     private var asking = false
     fun askUnlock() {
         if (asking) return
         asking = true
-        Lock.authenticate(this, getString(R.string.unlock_title)) { ok -> asking = false; if (ok) locked = false }
+        Lock.authenticate(this, getString(R.string.unlock_title)) { ok -> asking = false; if (ok) { locked = false; afterUnlock?.let { afterUnlock = null; it() } } }
     }
 
     // ---------------- library search ----------------
@@ -253,18 +343,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     suspend fun librarySearch(q: String): List<LibHit> = withContext(Dispatchers.IO) {
-        val query = q.trim().lowercase()
+        val query = com.rimon.pdf.pdf.foldText(q.trim()).text
+        if (query.isBlank()) return@withContext emptyList()
         val out = ArrayList<LibHit>()
         val files = Prefs.recents().filter { !Prefs.isLocked(it.uri) }
         files.forEachIndexed { i, r ->
             progress = i to files.size
             val pages = indexFile(r) ?: return@forEachIndexed
             pages.forEachIndexed { p, text ->
-                val low = text.lowercase()
+                val fold = com.rimon.pdf.pdf.foldText(text); val low = fold.text
                 var at = low.indexOf(query)
                 var n = 0
                 while (at >= 0 && n < 3) {
-                    val a = (at - 40).coerceAtLeast(0); val b = (at + query.length + 40).coerceAtMost(text.length)
+                    val a = (fold.map[at] - 40).coerceAtLeast(0); val b = (fold.map[at + query.length - 1] + 41).coerceAtMost(text.length)
                     out.add(LibHit(r.uri, r.name, p, text.substring(a, b).replace('\n', ' ')))
                     at = low.indexOf(query, at + query.length); n++
                 }
@@ -443,6 +534,17 @@ fun HomeScreen(act: MainActivity) {
         }
     ) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 96.dp)) {
+            act.update?.let { u ->
+                item(key = "update") {
+                    NoticeCard(Icons.Filled.SystemUpdate, stringResource(R.string.update_found, u.version),
+                        act.updateProgress?.let { stringResource(R.string.update_downloading, it) } ?: stringResource(R.string.update_tap, u.size / 1048576),
+                        enabled = act.updateProgress == null, onClose = { act.update = null }) { act.installUpdate() }
+                }
+            }
+            if (act.crashFound) item(key = "crash") {
+                NoticeCard(Icons.Filled.BugReport, stringResource(R.string.crash_found), stringResource(R.string.crash_tap),
+                    onClose = { CrashLog.markShown(act); act.crashFound = false }) { act.shareCrash() }
+            }
             items(act.drafts, key = { "draft" + it.dir.name }) { d ->
                 Surface(onClick = { act.openDraft(d) }, color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -642,6 +744,20 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
                     Icon(Icons.Filled.DeleteSweep, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.clear_recents))
                 }
                 Spacer(Modifier.height(14.dp))
+                Text(stringResource(R.string.maintenance), fontWeight = FontWeight.SemiBold)
+                var pwFor by remember { mutableStateOf(0) }       // 1 = backup, 2 = restore
+                OutlinedButton(onClick = { pwFor = 1 }) { Icon(Icons.Filled.Backup, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.backup_make)) }
+                OutlinedButton(onClick = { pwFor = 2 }) { Icon(Icons.Filled.Restore, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.backup_restore)) }
+                if (pwFor != 0) BackupPasswordDialog(pwFor == 1, { pwFor = 0 }) { pw -> val m = pwFor; pwFor = 0; close(); if (m == 1) act.backup(pw) else act.restoreBackup(pw) }
+                val wm = android.appwidget.AppWidgetManager.getInstance(act)
+                if (wm.isRequestPinAppWidgetSupported) OutlinedButton(onClick = { close(); wm.requestPinAppWidget(android.content.ComponentName(act, RimonWidget::class.java), null, null) }) {
+                    Icon(Icons.Filled.Widgets, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.widget_add))
+                }
+                OutlinedButton(onClick = { act.shareCrash() }) { Icon(Icons.Filled.BugReport, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.crash_share)) }
+                OutlinedButton(onClick = { close(); act.checkUpdate() }) { Icon(Icons.Filled.SystemUpdate, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.update_check)) }
+                var autoUp by remember { mutableStateOf(Prefs.autoUpdateCheck) }
+                SwitchRow(stringResource(R.string.update_auto), autoUp) { autoUp = it; Prefs.autoUpdateCheck = it }
+                Spacer(Modifier.height(14.dp))
                 Text(stringResource(R.string.about), fontWeight = FontWeight.SemiBold)
                 Text("RimonPDF v$version", fontSize = 13.sp)
                 Text(stringResource(R.string.about_body), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -651,6 +767,40 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
     )
 }
 
+
+/** Card at the top of the home screen: one action, and a way to dismiss it. */
+@Composable
+fun NoticeCard(icon: ImageVector, title: String, text: String, enabled: Boolean = true, onClose: () -> Unit, onClick: () -> Unit) {
+    Surface(onClick = onClick, enabled = enabled, color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null); Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp); Text(text, fontSize = 12.sp) }
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, stringResource(R.string.close)) }
+        }
+    }
+}
+
+@Composable
+private fun BackupPasswordDialog(create: Boolean, close: () -> Unit, go: (String) -> Unit) {
+    var a by remember { mutableStateOf("") }
+    var b by remember { mutableStateOf("") }
+    val hide = androidx.compose.ui.text.input.PasswordVisualTransformation()
+    val kb = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(stringResource(if (create) R.string.backup_make else R.string.backup_restore)) },
+        text = {
+            Column {
+                Text(stringResource(if (create) R.string.backup_body else R.string.backup_restore_body), fontSize = 13.sp)
+                OutlinedTextField(a, { a = it }, singleLine = true, label = { Text(stringResource(R.string.password)) }, visualTransformation = hide, keyboardOptions = kb)
+                if (create) OutlinedTextField(b, { b = it }, singleLine = true, label = { Text(stringResource(R.string.confirm_password)) }, visualTransformation = hide, keyboardOptions = kb, isError = b.isNotEmpty() && a != b)
+            }
+        },
+        confirmButton = { Button(enabled = if (create) a.length >= 6 && a == b else a.isNotEmpty(), onClick = { go(a) }) { Text(stringResource(R.string.next)) } },
+        dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.cancel)) } }
+    )
+}
 
 @Composable
 fun LockedScreen(onUnlock: () -> Unit) {

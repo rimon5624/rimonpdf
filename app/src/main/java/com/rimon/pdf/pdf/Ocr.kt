@@ -90,7 +90,7 @@ object Ocr {
         return done
     }
 
-    private fun writeTextLayer(doc: PDDocument, page: PDPage, words: List<Pair<String, RectF>>, fonts: PdfOps.Fonts) {
+    internal fun writeTextLayer(doc: PDDocument, page: PDPage, words: List<Pair<String, RectF>>, fonts: PdfOps.Fonts) {
         val geo = PageGeo(page)
         PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
             cs.transform(geo.displayUpMatrix())

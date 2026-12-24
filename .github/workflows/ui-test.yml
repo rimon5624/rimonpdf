@@ -1,16 +1,18 @@
 name: UI test (emulator)
 
-# Runs only on demand: manual "Run workflow", or a push whose commit message contains [ui-test].
+# Runs before every release (called by build.yml), manually, or for a push whose commit message contains [ui-test].
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [ main ]
 
 jobs:
   ui:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui-test]')
+    # as part of a release build it always runs; as its own workflow only on request
+    if: github.workflow != 'UI test (emulator)' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui-test]')
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -29,8 +31,8 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build test APK (debug key - test only)
-        run: gradle :app:assembleDebug
+      - name: Build test APK (same minified build as the release, for the emulator's processor, test key)
+        run: gradle :app:assembleRelease -Pabi=x86_64 -Pver=1.0.0
 
       - name: Cache emulator snapshot
         uses: actions/cache@v4
@@ -50,12 +52,12 @@ jobs:
           arch: x86_64
           profile: pixel_7
           force-avd-creation: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           disable-animations: false
           script: echo "snapshot ready"
 
       - name: Test tools (image generation, PDF analysis)
-        run: pip install --quiet pillow pypdf
+        run: pip install --quiet pillow pypdf cryptography reportlab
 
       - name: Run UI scenario (Hebrew, 3-button nav, light + dark)
         uses: reactivecircus/android-emulator-runner@v2
@@ -65,9 +67,15 @@ jobs:
           arch: x86_64
           profile: pixel_7
           force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           disable-animations: true
-          script: python3 .github/ui-test/ui_test.py app/build/outputs/apk/debug/app-debug.apk ${{ contains(github.event.head_commit.message, '[safety]') && '--safety-only' || '' }}
+          script: python3 .github/ui-test/ui_test.py app/build/outputs/apk/release/app-release.apk ${{ contains(github.event.head_commit.message, '[safety]') && '--safety-only' || '' }}
+
+      - name: Validate PDF/A with veraPDF
+        run: |
+          ls shots/pdfa_*.pdf
+          docker run --rm -v "$PWD/shots:/data" ghcr.io/verapdf/cli:latest --flavour 2b --format text -v /data/pdfa_hebrew.pdf /data/pdfa_form.pdf | tee shots/verapdf.txt || true
+          test "$(grep -c '^PASS' shots/verapdf.txt)" = "2"
 
       - name: Upload screenshots
         if: always()

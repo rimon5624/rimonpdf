@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.4.0"
+val appVersionName = "1.5.0"
 
 android {
     namespace = "com.rimon.pdf"
@@ -14,8 +14,10 @@ android {
         applicationId = "com.rimon.pdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = appVersionName
+        versionCode = 14
+        versionName = project.findProperty("ver") as String? ?: appVersionName      // -Pver: tests of the update check
+        // arm64 = every phone of the last years; the emulator tests build the same thing with -Pabi=x86_64
+        ndk { abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a") }
     }
 
     androidResources {
@@ -35,6 +37,12 @@ android {
     }
 
     buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = if (ksFile != null) signingConfigs.getByName("fixed") else signingConfigs.getByName("debug")
+        }
         debug {
             isMinifyEnabled = false
             if (ksFile != null) signingConfig = signingConfigs.getByName("fixed")
@@ -52,7 +60,8 @@ android {
         compose = true
     }
     packaging {
-        resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")
+        resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*",
+            "org/bouncycastle/pqc/**", "org/bouncycastle/x509/*.properties")
     }
 }
 
@@ -82,4 +91,10 @@ dependencies {
     // Fingerprint / face / PIN lock
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
+    // Own document camera (free)
+    val camerax = "1.4.1"
+    implementation("androidx.camera:camera-core:$camerax")
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-view:$camerax")
 }

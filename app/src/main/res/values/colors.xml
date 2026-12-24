@@ -4,4 +4,7 @@
     <color name="rimon_dark">#8E1526</color>
     <color name="bg">#FFF8F6</color>
     <color name="ic_bg">#C62839</color>
+    <color name="widget_bg">#FFF8F6</color>
+    <color name="widget_btn2">#F8DEDC</color>
+    <color name="widget_text">#3B0A10</color>
 </resources>
