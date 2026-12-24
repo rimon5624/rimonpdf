@@ -153,10 +153,10 @@ def maintenance():
         tap("הבא", exact=True, wait=4)
         shot(f"m_restore_picker_{want}")
         for _ in range(3):
-            if not find("RimonPDF_backup"):
+            if not find("RimonPDF_backup.rbk", True):      # exact: "Preview the file …" is a different button
                 break
-            tap("RimonPDF_backup", wait=4); shot(f"m_restore_after_{want}")
-        check("backup file accepted by the picker", not find("RimonPDF_backup"))
+            tap("RimonPDF_backup.rbk", exact=True, wait=4); shot(f"m_restore_after_{want}")
+        check("backup file accepted by the picker", not find("RimonPDF_backup.rbk", True))
         now = sh(f"{RA} cat shared_prefs/rimonpdf.xml")
         check(f"restore with {'the right' if want == 'HIGH' else 'a wrong'} password", f'img_quality">{want}<' in now)
 
