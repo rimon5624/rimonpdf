@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.5.0"
+val appVersionName = "1.5.1"
 
 android {
     namespace = "com.rimon.pdf"
@@ -14,7 +14,7 @@ android {
         applicationId = "com.rimon.pdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
+        versionCode = 15
         versionName = project.findProperty("ver") as String? ?: appVersionName      // -Pver: tests of the update check
         // arm64 = every phone of the last years; the emulator tests build the same thing with -Pabi=x86_64
         ndk { abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a") }

@@ -227,6 +227,81 @@ def large_text():
     check("every button has a spoken label", not seen["label"])
 
 
+def pixels(name):
+    from PIL import Image
+    shot(name)
+    return Image.open(os.path.join(OUT, name + ".png")).convert("RGB")
+
+
+def bars():
+    """(bottom edge of the top bar, top edge of the bottom toolbar) in pixels, from the buttons inside them."""
+    import re
+    top, low = 0, None
+    r = U.dump()
+    for n in (r.iter("node") if r is not None else []):
+        d = (n.get("text") or "") + (n.get("content-desc") or "")
+        b = list(map(int, re.findall(r"\d+", n.get("bounds") or "0 0 0 0")))
+        if d in ("שמירה", "חיפוש", "הבא", "הקודם"): top = max(top, b[3])
+        if d in ("כלים", "עמודים"): low = b[1] if low is None else min(low, b[1])
+    return top, low
+
+
+def red_rows(im, x0=0.2, x1=0.8):
+    """Rows that belong to the red title strip printed at the top of every sample page."""
+    w, h = im.size
+    out = []
+    for y in range(0, h, 2):
+        n = sum(1 for k in range(40) if (lambda p: 185 < p[0] < 212 and 25 < p[1] < 55 and 40 < p[2] < 75)(im.getpixel((int(w * (x0 + (x1 - x0) * k / 40)), y))))
+        if n > 14: out.append(y)
+    return out
+
+
+def under_bars():
+    log("== nothing stays hidden behind the bars")
+    import corpus
+    corpus.make("/tmp/corpus")
+    put(".github/ui-test/sample.pdf", "sample.pdf"); put("/tmp/corpus/hebrew.pdf", "hebrew.pdf")
+    sh("cmd uimode night no")
+    for mode in ("VERTICAL", "DOUBLE", "HORIZONTAL"):
+        U.EXTRA_PREFS = f'<string name="view_mode">{mode}</string>\n<boolean name="cover_alone" value="true" />\n'
+        U.set_prefs("NORMAL", {}); U.EXTRA_PREFS = ""
+        for turn in ("portrait", "landscape"):
+            sh("settings put system accelerometer_rotation 0"); sh(f"settings put system user_rotation {0 if turn == 'portrait' else 1}"); time.sleep(1)
+            view("sample.pdf"); time.sleep(1)
+            top, low = bars(); n = f"b_{mode.lower()}_{turn}"
+            im = pixels(n)
+            wide = (0.35, 0.65) if mode != "VERTICAL" else (0.2, 0.8)
+            rows = red_rows(im, *wide)
+            strip = [y for y in rows if y < top + im.size[1] * 0.5]
+            check(f"{mode} {turn}: page title starts below the top bar", strip and strip[0] >= top + 6, f"bar ends {top}, title {strip[:1]}..{strip[-1:]}")
+            if mode == "HORIZONTAL":
+                # the whole page must fit: grey background visible right above the toolbar
+                p = im.getpixel((im.size[0] // 2, low - 24)) if low else (255, 255, 255)
+                check(f"{mode} {turn}: page ends above the toolbar", p != (255, 255, 255), str(p))
+            if turn == "portrait":
+                sh(f"input tap {im.size[0] // 2} 1300"); time.sleep(2)
+                im2 = pixels(n + "_full"); r2 = red_rows(im2, *wide)
+                check(f"{mode}: title visible also with the bars closed", r2 and r2[0] >= 130, f"{r2[:1]}")
+                sh(f"input tap {im.size[0] // 2} 1300"); time.sleep(2)
+                r3 = red_rows(pixels(n + "_again"), *wide)
+                check(f"{mode}: title below the bar again when it returns", r3 and abs(r3[0] - rows[0]) <= 4, f"{r3[:1]} {rows[:1]}")
+    sh("settings put system user_rotation 0"); time.sleep(1)
+    U.set_prefs("NORMAL", {})
+    # jump to a page in the middle, and scroll to the very end
+    sh(f"am start -W -d content://{PKG}.files/files/sample.pdf --ei page 3 -n {PKG}/.ViewerActivity"); time.sleep(6)
+    top, low = bars(); r = red_rows(pixels("b_page4")); r = [y for y in r if y > top - 200]
+    check("jump to page 4: its title is below the bar", r and top <= r[0] < top + 260 and find("עמוד 4 מתוך 6", True), f"bar {top}, title {r[:1]}")
+    for _ in range(8): sh("input swipe 540 1700 540 500 120")
+    time.sleep(3); im = pixels("b_end"); top, low = bars()
+    p = im.getpixel((540, low - 24))
+    check("end of the last page is above the toolbar", p != (255, 255, 255) and p[0] > 200, str(p))
+    # a search result in the first line of a page
+    sh(f"am force-stop {PKG}"); sh(f"am start -W -d content://{PKG}.files/files/hebrew.pdf --es search בראשית -n {PKG}/.ViewerActivity"); time.sleep(6)
+    top, _ = bars(); im = pixels("b_search")
+    hit = [y for y in range(0, im.size[1], 2) if sum(1 for x in range(300, 1060, 4) if (lambda q: q[0] > 235 and 90 < q[1] < 200 and q[2] < 175 and q[0] - q[2] > 70)(im.getpixel((x, y)))) >= 8]
+    check("search result in the first line is visible below the search bar", hit and hit[0] > top, f"bar {top}, result {hit[:1]}..{hit[-1:]}")
+
+
 def run(only=""):
-    groups = (collection, niqqud, long_file, signing, pdfa, camera, maintenance, large_text)
+    groups = (under_bars, collection, niqqud, long_file, signing, pdfa, camera, maintenance, large_text)
     return S.suite("features", [g for g in groups if not only or g.__name__ == only])

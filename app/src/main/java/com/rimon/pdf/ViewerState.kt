@@ -130,6 +130,7 @@ class ViewerUi {
     /** Lock screen over the document. */
     var covered by mutableStateOf(false)
     var bottomBarPx by mutableStateOf(0)
+    var topBarPx by mutableStateOf(0)
     /** Pixels of the window that are NOT covered by our root (already inset by the system). */
     var rootTopPx by mutableStateOf(0)
     var rootGapPx by mutableStateOf(0)

@@ -110,6 +110,35 @@ class PdfDocView(context: Context) : View(context) {
     private var sx = 0f
     private var sy = 0f
 
+    // Parts of the view covered by the toolbars. The document can be scrolled out from under them, so nothing stays hidden.
+    private var coverTop = 0f
+    private var coverBottom = 0f
+    private val freeHeight get() = max(1f, height - coverTop - coverBottom)
+    /** Last jump target; kept in the free area while bars open and close, until the user scrolls. */
+    private var anchorPage = 0
+    private var anchorPt: PointF? = null
+
+    fun setCovered(top: Int, bottom: Int) {
+        val t = top.toFloat(); val b = bottom.toFloat()
+        if (t == coverTop && b == coverBottom) return
+        val (lo, hi) = rangeY()
+        val atTop = sy <= lo + 1f; val atBottom = !atTop && sy >= hi - 1f
+        coverTop = t; coverBottom = b
+        if (engine == null || width == 0) return
+        if (viewMode == ViewMode.HORIZONTAL) {
+            val old = pageRects.map { RectF(it) }
+            relayout()
+            if (old != pageRects.toList()) { cache.evictAll(); clearDetail(); gen++; pending.clear() }
+            onScrolled(); invalidate(); return
+        }
+        val (nlo, nhi) = rangeY()
+        if (anchorPage >= 0) goToPage(anchorPage, true, anchorPt)
+        else {
+            val ty = if (atTop) nlo else if (atBottom) nhi else sy.coerceIn(nlo, nhi)
+            if (ty != sy) { scroller.forceFinished(true); scroller.startScroll(sx.toInt(), sy.toInt(), 0, (ty - sy).toInt(), 200); postInvalidateOnAnimation() }
+        }
+    }
+
     // ---------------- caches ----------------
     private val maxMem = Runtime.getRuntime().maxMemory()
     private val cache = object : LruCache<Int, Bitmap>(min(maxMem / 4, 220L * 1024 * 1024).toInt()) {
@@ -173,8 +202,9 @@ class PdfDocView(context: Context) : View(context) {
                 snapToPage((currentPage + dir).coerceIn(0, max(0, pageCount - 1)))
                 return true
             }
-            val (mx, my) = maxScroll()
-            scroller.fling(sx.toInt(), sy.toInt(), -vx.toInt(), -vy.toInt(), 0, mx.toInt(), 0, my.toInt())
+            val (lo, hi) = rangeY()
+            anchorPage = -1
+            scroller.fling(sx.toInt(), sy.toInt(), -vx.toInt(), -vy.toInt(), 0, maxX().toInt(), lo.toInt(), hi.toInt())
             postInvalidateOnAnimation(); return true
         }
         override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -264,7 +294,7 @@ class PdfDocView(context: Context) : View(context) {
                     pageRects[i].set(m, y, m + w, y + h)
                     y += h + gap
                 }
-                docW = vw; docH = max(vh, y - gap + m)
+                docW = vw; docH = y - gap + m
             }
             ViewMode.DOUBLE -> {
                 val colW = (vw - 3 * m) / 2
@@ -283,14 +313,14 @@ class PdfDocView(context: Context) : View(context) {
                     }
                     y += rowH + gap; i += pair.size
                 }
-                docW = vw; docH = max(vh, y - gap + m)
+                docW = vw; docH = y - gap + m
             }
             ViewMode.HORIZONTAL -> {
                 for (i in 0 until n) {
                     val c = crops[i]
-                    val sc = min((vw - 2 * m) / c.width(), (vh - 2 * m) / c.height())
+                    val sc = min((vw - 2 * m) / c.width(), (freeHeight - 2 * m) / c.height())
                     val w = c.width() * sc; val h = c.height() * sc
-                    val l = i * vw + (vw - w) / 2; val t = (vh - h) / 2
+                    val l = i * vw + (vw - w) / 2; val t = coverTop + (freeHeight - h) / 2
                     pageRects[i].set(l, t, l + w, t + h)
                 }
                 docW = n * vw; docH = vh
@@ -304,14 +334,17 @@ class PdfDocView(context: Context) : View(context) {
     // ======================================================================
 
     private fun offX() = max(0f, (width - docW * zoom) / 2)
-    private fun offY() = max(0f, (height - docH * zoom) / 2)
-    private fun maxScroll() = Pair(max(0f, docW * zoom - width), max(0f, docH * zoom - height))
+    private fun maxX() = max(0f, docW * zoom - width)
+    /** Lowest and highest vertical scroll position. Negative = the document starts below the top bar. */
+    private fun rangeY(): Pair<Float, Float> =
+        if (viewMode == ViewMode.HORIZONTAL) 0f to max(0f, docH * zoom - height)
+        else -coverTop to max(-coverTop, docH * zoom - height + coverBottom)
     private fun clampScroll() {
-        val (mx, my) = maxScroll(); sx = sx.coerceIn(0f, mx); sy = sy.coerceIn(0f, my)
+        val (lo, hi) = rangeY(); sx = sx.coerceIn(0f, maxX()); sy = sy.coerceIn(lo, hi)
     }
 
     fun pageScreenRect(i: Int, out: RectF = RectF()): RectF {
-        val r = pageRects[i]; val ox = offX() - sx; val oy = offY() - sy
+        val r = pageRects[i]; val ox = offX() - sx; val oy = -sy
         out.set(r.left * zoom + ox, r.top * zoom + oy, r.right * zoom + ox, r.bottom * zoom + oy)
         return out
     }
@@ -387,19 +420,24 @@ class PdfDocView(context: Context) : View(context) {
         if (pageRects.isEmpty() || width == 0) { pendingGoto = page; return }
         pendingGoto = -1
         val i = page.coerceIn(0, pageRects.size - 1)
+        anchorPage = i; anchorPt = offsetPt
         val r = pageRects[i]
         scroller.forceFinished(true)
         var tx: Float; var ty: Float
         val cp = crop(i)
         if (viewMode != ViewMode.HORIZONTAL) {
             tx = sx
-            ty = r.top * zoom - 8 * dp + (offsetPt?.let { (it.y - cp.top) * ptScale(i) - height / 3f } ?: 0f)
+            ty = r.top * zoom - 8 * dp - coverTop + (offsetPt?.let { (it.y - cp.top) * ptScale(i) - freeHeight / 3f } ?: 0f)
             if (offsetPt != null) tx = r.left * zoom + (offsetPt.x - cp.left) * ptScale(i) - width / 2f
         } else {
             tx = i * width * zoom; ty = sy
+            if (offsetPt != null && zoom > 1f) {      // zoomed in: bring the exact spot into the free area
+                tx = (r.left * zoom + (offsetPt.x - cp.left) * ptScale(i) - width / 2f).coerceIn(tx, tx + width * (zoom - 1f))
+                ty = r.top * zoom + (offsetPt.y - cp.top) * ptScale(i) - coverTop - freeHeight / 3f
+            }
         }
-        val (mx, my) = maxScroll()
-        tx = tx.coerceIn(0f, mx); ty = ty.coerceIn(0f, my)
+        val (lo, hi) = rangeY()
+        tx = tx.coerceIn(0f, maxX()); ty = ty.coerceIn(lo, hi)
         if (animate) {
             scroller.startScroll(sx.toInt(), sy.toInt(), (tx - sx).toInt(), (ty - sy).toInt(), 350)
             postInvalidateOnAnimation()
@@ -409,12 +447,13 @@ class PdfDocView(context: Context) : View(context) {
     }
 
     private fun snapToPage(i: Int) {
-        val tx = (i * width * zoom).coerceIn(0f, maxScroll().first)
+        val tx = (i * width * zoom).coerceIn(0f, maxX())
         scroller.startScroll(sx.toInt(), sy.toInt(), (tx - sx).toInt(), 0, 300)
         postInvalidateOnAnimation()
     }
 
     fun scrollByPx(dx: Float, dy: Float) {
+        anchorPage = -1
         sx += dx; sy += dy; clampScroll(); onScrolled(); invalidate()
     }
 
@@ -422,10 +461,11 @@ class PdfDocView(context: Context) : View(context) {
         val minZ = if (viewMode == ViewMode.HORIZONTAL) 1f else 0.5f
         val nz = z.coerceIn(minZ, 10f)
         val bx = (fx - offX() + sx) / zoom
-        val by = (fy - offY() + sy) / zoom
+        val by = (fy + sy) / zoom
+        anchorPage = -1
         zoom = nz
         sx = bx * zoom - fx + offX()
-        sy = by * zoom - fy + offY()
+        sy = by * zoom - fy
         clampScroll(); onScrolled(); invalidate()
     }
 
@@ -454,7 +494,7 @@ class PdfDocView(context: Context) : View(context) {
         val r = RectF(); var best = currentPage; var bestA = -1f
         for (i in visibleRange()) {
             pageScreenRect(i, r)
-            val vis = if (viewMode != ViewMode.HORIZONTAL) min(r.bottom, height.toFloat()) - max(r.top, 0f)
+            val vis = if (viewMode != ViewMode.HORIZONTAL) min(r.bottom, height - coverBottom) - max(r.top, coverTop)
             else min(r.right, width.toFloat()) - max(r.left, 0f)
             if (vis > bestA) { bestA = vis; best = i }
         }
@@ -501,8 +541,8 @@ class PdfDocView(context: Context) : View(context) {
             val offXpx = vis.left - r.left + cp.left * s; val offYpx = vis.top - r.top + cp.top * s
             val w = vis.width().toInt(); val h = vis.height().toInt()
             // base coords of the tile
-            val base = RectF((vis.left - offX() + sx) / zoom, (vis.top - offY() + sy) / zoom,
-                (vis.right - offX() + sx) / zoom, (vis.bottom - offY() + sy) / zoom)
+            val base = RectF((vis.left - offX() + sx) / zoom, (vis.top + sy) / zoom,
+                (vis.right - offX() + sx) / zoom, (vis.bottom + sy) / zoom)
             val z = zoom
             e.submit {
                 if (dg != detailGen) return@submit
@@ -553,7 +593,7 @@ class PdfDocView(context: Context) : View(context) {
             if (b != null) canvas.drawBitmap(b, null, r, bmpPaint)
             if (b == null || stale.contains(i)) requestBase(i)
             tiles[i]?.let { t ->
-                val ox = offX() - sx; val oy = offY() - sy
+                val ox = offX() - sx; val oy = -sy
                 val d = RectF(t.base.left * zoom + ox, t.base.top * zoom + oy, t.base.right * zoom + ox, t.base.bottom * zoom + oy)
                 canvas.save(); canvas.clipRect(r); canvas.drawBitmap(t.bmp, null, d, bmpPaint); canvas.restore()
             }
@@ -656,12 +696,12 @@ class PdfDocView(context: Context) : View(context) {
 
     private fun drawFastScroller(c: Canvas) {
         if (viewMode == ViewMode.HORIZONTAL || pageCount < 3) return
-        val (_, my) = maxScroll(); if (my <= 0) return
+        val (lo, hi) = rangeY(); if (hi - lo <= 1f) return
         val now = System.currentTimeMillis()
         val visible = fastDragging || now - lastScrollTime < 1500
         if (!visible) return
         val h = 44 * dp; val w = 6 * dp
-        val y = (sy / my) * (height - h)
+        val y = coverTop + (sy - lo) / (hi - lo) * (freeHeight - h)
         p.style = Paint.Style.FILL; p.color = Color.parseColor("#CCC62839")
         val rr = RectF(width - w - 4 * dp, y, width - 4 * dp, y + h)
         c.drawRoundRect(rr, w, w, p)
@@ -768,17 +808,18 @@ class PdfDocView(context: Context) : View(context) {
 
     private fun handleFastScroller(e: MotionEvent): Boolean {
         if (viewMode == ViewMode.HORIZONTAL || pageCount < 3 || multiTouch) { fastDragging = false; return false }
-        val (_, my) = maxScroll(); if (my <= 0) return false
+        val (lo, hi) = rangeY(); if (hi - lo <= 1f) return false
         val h = 44 * dp
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val y = (sy / my) * (height - h)
+                val y = coverTop + (sy - lo) / (hi - lo) * (freeHeight - h)
                 if (e.x > width - 32 * dp && e.y in (y - 12 * dp)..(y + h + 12 * dp)) {
                     fastDragging = true; scroller.forceFinished(true); invalidate(); return true
                 }
             }
             MotionEvent.ACTION_MOVE -> if (fastDragging) {
-                sy = ((e.y - h / 2) / (height - h)).coerceIn(0f, 1f) * my; onScrolled(); invalidate(); return true
+                anchorPage = -1
+                sy = lo + ((e.y - coverTop - h / 2) / (freeHeight - h)).coerceIn(0f, 1f) * (hi - lo); onScrolled(); invalidate(); return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (fastDragging) {
                 fastDragging = false; scheduleIdle(); invalidate(); return true
@@ -882,7 +923,7 @@ class PdfDocView(context: Context) : View(context) {
     private fun autoScrollEdge(e: MotionEvent) {
         if (gTool != Tool.TEXT_SELECT && gTool !in setOf(Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKEOUT, Tool.SQUIGGLY)) return
         val edge = 48 * dp
-        if (e.y > height - edge) scrollByPx(0f, 12 * dp) else if (e.y < edge) scrollByPx(0f, -12 * dp)
+        if (e.y > height - coverBottom - edge) scrollByPx(0f, 12 * dp) else if (e.y < coverTop + edge) scrollByPx(0f, -12 * dp)
     }
 
     private fun addToolPoint(pt: PointF, pressure: Float = 1f) {

@@ -106,13 +106,21 @@ fun ViewerScreen(act: ViewerActivity) {
         }) {
         AndroidView(factory = { (view.parent as? android.view.ViewGroup)?.removeView(view); view }, modifier = Modifier.fillMaxSize())
 
+        // the document view knows how much of it is covered, so no part of a page stays behind a bar
+        val density = LocalDensity.current
+        val statusPx = with(density) { topInset(ui).roundToPx() }
+        val navPx = with(density) { bottomInset(ui).roundToPx() }
+        val coverTop = if (ui.barsVisible || ui.searchOpen || ui.tool != Tool.NONE) maxOf(ui.topBarPx, statusPx) else statusPx
+        val coverBottom = if (ui.barsVisible || ui.tool != Tool.NONE) maxOf(ui.bottomBarPx, navPx) else navPx
+        LaunchedEffect(coverTop, coverBottom) { view.setCovered(coverTop, coverBottom) }
+
         // ---------------- top bar ----------------
         AnimatedVisibility(
             visible = ui.barsVisible || ui.searchOpen || ui.tool != Tool.NONE,
             enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            if (ui.searchOpen) SearchBar(act) else TopBar(act)
+            Box(Modifier.onGloballyPositioned { ui.topBarPx = it.size.height }) { if (ui.searchOpen) SearchBar(act) else TopBar(act) }
         }
 
         // ---------------- page chip ----------------
