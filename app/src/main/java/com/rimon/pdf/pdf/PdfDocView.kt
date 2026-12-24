@@ -72,7 +72,7 @@ class PdfDocView(context: Context) : View(context) {
     var bookmarkedPages: Set<Int> = emptySet()
         set(v) { field = v; invalidate() }
     var colorMode = ColorMode.NORMAL
-        set(v) { field = v; updateColorFilter(); invalidate() }
+        set(v) { field = v; updateColorFilter(); invalidate(); onBackground?.invoke(backgroundColor) }
     var viewMode = ViewMode.VERTICAL
         set(v) {
             if (field == v) return
@@ -94,7 +94,10 @@ class PdfDocView(context: Context) : View(context) {
     var cropFrac: RectF? = null
         set(v) { field = v; val p = currentPage; relayout(); cache.evictAll(); clearDetail(); goToPage(p, false); invalidate() }
     var darkBackground = false
-        set(v) { field = v; invalidate() }
+        set(v) { field = v; invalidate(); onBackground?.invoke(backgroundColor) }
+    /** Colour around the pages; the screen paints the strips beside the document with the same one. */
+    val backgroundColor get() = if (darkBackground || colorMode == ColorMode.NIGHT) Color.rgb(18, 18, 20) else Color.rgb(226, 226, 230)
+    var onBackground: ((Int) -> Unit)? = null
 
     var currentPage = 0
         private set
@@ -580,7 +583,7 @@ class PdfDocView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val bg = if (darkBackground || colorMode == ColorMode.NIGHT) Color.rgb(18, 18, 20) else Color.rgb(226, 226, 230)
+        val bg = backgroundColor
         canvas.drawColor(bg)
         if (engine == null || pageRects.isEmpty()) return
         val r = RectF()

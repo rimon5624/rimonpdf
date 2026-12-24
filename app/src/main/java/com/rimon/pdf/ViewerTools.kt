@@ -115,7 +115,7 @@ fun BottomTools(act: ViewerActivity) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 10.dp,
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
         modifier = Modifier.onGloballyPositioned { act.ui.bottomBarPx = it.size.height }) {
-        Column(Modifier.padding(bottom = bottomInset(ui))) {
+        Column(Modifier.sideInsets().padding(bottom = bottomInset(ui))) {
             // style strip
             AnimatedVisibility(visible = ui.styleOpen && ui.tool != Tool.NONE && ui.tool != Tool.TEXT_SELECT && ui.tool != Tool.ERASER && ui.tool != Tool.SIGNATURE && ui.tool != Tool.IMAGE && ui.tool != Tool.REDACT && ui.tool != Tool.EDIT_TEXT) {
                 StyleStrip(act)

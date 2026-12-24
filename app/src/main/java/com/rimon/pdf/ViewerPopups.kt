@@ -70,10 +70,11 @@ import kotlin.math.roundToInt
 @Composable
 fun TextSelectionPopup(act: ViewerActivity, anchor: PointF) {
     val density = LocalDensity.current
-    val y = with(density) { (anchor.y - 64.dp.toPx()).coerceAtLeast(90.dp.toPx()) }
+    val top = freeTop(act.ui) + 8.dp
+    val y = with(density) { (anchor.y - 64.dp.toPx()).coerceAtLeast(top.toPx()) }
     Surface(
         shape = RoundedCornerShape(16.dp), shadowElevation = 10.dp, color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.offset { IntOffset(0, y.toInt()) }.fillMaxWidth().padding(horizontal = 12.dp)
+        modifier = Modifier.offset { IntOffset(0, y.toInt()) }.sideInsets().fillMaxWidth().padding(horizontal = 12.dp)
     ) {
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp)) {
             PopupBtn(Icons.Filled.ContentCopy, R.string.copy) { act.copySelection() }
@@ -102,7 +103,7 @@ fun PopupBtn(icon: ImageVector, label: Int, onClick: () -> Unit) {
 @Composable
 fun AnnotPopup(act: ViewerActivity, a: Annot) {
     var colors by remember(a.id) { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().padding(top = 100.dp), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().sideInsets().padding(top = freeTop(act.ui) + 12.dp), contentAlignment = Alignment.TopCenter) {
         Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 10.dp) {
             Column {
                 Row(Modifier.padding(4.dp)) {

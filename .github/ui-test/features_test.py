@@ -256,6 +256,18 @@ def red_rows(im, x0=0.2, x1=0.8):
     return out
 
 
+def sides_free(w, label):
+    """No control of ours may sit in the strip of the phone's own buttons (48dp = 126px, at the right in landscape)."""
+    import re
+    bad = []
+    r = U.dump()
+    for n in (r.iter("node") if r is not None else []):
+        if n.get("clickable") != "true" or n.get("package") != PKG: continue
+        b = list(map(int, re.findall(r"\d+", n.get("bounds") or "0 0 0 0")))
+        if b[2] - b[0] < w * 0.8 and b[2] > w - 120: bad.append(((n.get("text") or "") + (n.get("content-desc") or ""), b))
+    check(f"{label}: no button under the phone's own buttons", not bad, str(bad[:4]))
+
+
 def under_bars():
     log("== nothing stays hidden behind the bars")
     import corpus
@@ -266,10 +278,13 @@ def under_bars():
         U.EXTRA_PREFS = f'<string name="view_mode">{mode}</string>\n<boolean name="cover_alone" value="true" />\n'
         U.set_prefs("NORMAL", {}); U.EXTRA_PREFS = ""
         for turn in ("portrait", "landscape"):
-            sh("settings put system accelerometer_rotation 0"); sh(f"settings put system user_rotation {0 if turn == 'portrait' else 1}"); time.sleep(1)
-            view("sample.pdf"); time.sleep(1)
+            sh("settings put system accelerometer_rotation 0"); sh(f"settings put system user_rotation {0 if turn == 'portrait' else 1}"); time.sleep(3)
+            view("sample.pdf"); time.sleep(2)
             top, low = bars(); n = f"b_{mode.lower()}_{turn}"
             im = pixels(n)
+            check(f"{mode} {turn}: the screen really is {turn}", (im.size[0] > im.size[1]) == (turn == "landscape"), str(im.size))
+            if turn == "landscape":
+                sides_free(im.size[0], f"{mode} {turn}")
             wide = (0.35, 0.65) if mode != "VERTICAL" else (0.2, 0.8)
             rows = red_rows(im, *wide)
             strip = [y for y in rows if y < top + im.size[1] * 0.5]
@@ -285,7 +300,17 @@ def under_bars():
                 sh(f"input tap {im.size[0] // 2} 1300"); time.sleep(2)
                 r3 = red_rows(pixels(n + "_again"), *wide)
                 check(f"{mode}: title below the bar again when it returns", r3 and abs(r3[0] - rows[0]) <= 4, f"{r3[:1]} {rows[:1]}")
-    sh("settings put system user_rotation 0"); time.sleep(1)
+    # a full-screen page (page manager) in landscape, night pages in a light app
+    U.EXTRA_PREFS = '<string name="color_mode">NIGHT</string>\n'; U.set_prefs("NORMAL", {}); U.EXTRA_PREFS = ""; view("sample.pdf"); time.sleep(2); im = pixels("b_night_landscape")
+    a, b = im.getpixel((im.size[0] - 8, 500)), im.getpixel((im.size[0] - 220, 500))
+    check("night: the strip at the side has the colour of the page background", max(abs(x - y) for x, y in zip(a, b)) < 12, f"{a} {b}")
+    tap("עמודים"); time.sleep(3); shot("b_pages_landscape"); sides_free(im.size[0], "page manager landscape")
+    sh("settings put system user_rotation 0"); time.sleep(3)
+    # large letters
+    sh("settings put system font_scale 1.5"); time.sleep(1); U.set_prefs("NORMAL", {})
+    view("sample.pdf"); time.sleep(2); top, _ = bars(); r = red_rows(pixels("b_large_font"))
+    check("large font: page title below the top bar", r and r[0] >= top + 6, f"bar {top}, title {r[:1]}")
+    sh("settings put system font_scale 1.0"); time.sleep(1)
     U.set_prefs("NORMAL", {})
     # jump to a page in the middle, and scroll to the very end
     sh(f"am start -W -d content://{PKG}.files/files/sample.pdf --ei page 3 -n {PKG}/.ViewerActivity"); time.sleep(6)

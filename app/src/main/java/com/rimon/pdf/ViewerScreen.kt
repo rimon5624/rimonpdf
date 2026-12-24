@@ -97,21 +97,21 @@ fun ViewerScreen(act: ViewerActivity) {
 
     val dark = isAppDark()
     LaunchedEffect(dark) { view.darkBackground = dark }
+    var around by remember { mutableStateOf(view.backgroundColor) }
+    DisposableEffect(view) { view.onBackground = { around = it }; around = view.backgroundColor; onDispose { view.onBackground = null } }
     val rootView = androidx.compose.ui.platform.LocalView.current
-    Box(Modifier.fillMaxSize().background(if (dark) Color(0xFF121011) else Color(0xFFE4E1E2))
+    Box(Modifier.fillMaxSize().background(Color(around))
         .onGloballyPositioned { c ->
             val y = c.positionInWindow().y.toInt()
             ui.rootTopPx = y.coerceAtLeast(0)
             ui.rootGapPx = (rootView.rootView.height - (y + c.size.height)).coerceAtLeast(0)
         }) {
-        AndroidView(factory = { (view.parent as? android.view.ViewGroup)?.removeView(view); view }, modifier = Modifier.fillMaxSize())
+        AndroidView(factory = { (view.parent as? android.view.ViewGroup)?.removeView(view); view }, modifier = Modifier.fillMaxSize().sideInsets())
 
         // the document view knows how much of it is covered, so no part of a page stays behind a bar
         val density = LocalDensity.current
-        val statusPx = with(density) { topInset(ui).roundToPx() }
-        val navPx = with(density) { bottomInset(ui).roundToPx() }
-        val coverTop = if (ui.barsVisible || ui.searchOpen || ui.tool != Tool.NONE) maxOf(ui.topBarPx, statusPx) else statusPx
-        val coverBottom = if (ui.barsVisible || ui.tool != Tool.NONE) maxOf(ui.bottomBarPx, navPx) else navPx
+        val coverTop = with(density) { freeTop(ui).roundToPx() }
+        val coverBottom = with(density) { freeBottom(ui).roundToPx() }
         LaunchedEffect(coverTop, coverBottom) { view.setCovered(coverTop, coverBottom) }
 
         // ---------------- top bar ----------------
@@ -127,8 +127,8 @@ fun ViewerScreen(act: ViewerActivity) {
         if (s.pageCount > 0) {
             Surface(
                 shape = RoundedCornerShape(50), color = Color(0xCC222222),
-                modifier = Modifier.align(Alignment.BottomStart)
-                    .padding(start = 14.dp, bottom = if (ui.barsVisible || ui.tool != Tool.NONE) with(LocalDensity.current) { ui.bottomBarPx.toDp() } + 12.dp else bottomInset(ui) + 16.dp)
+                modifier = Modifier.align(Alignment.BottomStart).sideInsets()
+                    .padding(start = 14.dp, bottom = freeBottom(ui) + 12.dp)
                     .clickable { ui.dlg = Dlg.GoTo }
             ) {
                 Text("${ui.page + 1} / ${s.pageCount}", color = Color.White, fontSize = 13.sp,
@@ -154,7 +154,7 @@ fun ViewerScreen(act: ViewerActivity) {
         if (ui.speaking) {
             Surface(
                 shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 6.dp,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 110.dp)
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = freeTop(ui) + 12.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp)) {
                     Icon(Icons.Filled.RecordVoiceOver, null)

@@ -130,9 +130,9 @@ fun EdgeDialog(onDismiss: () -> Unit, centered: Boolean, content: @androidx.comp
     val sys = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val ime = WindowInsets.ime.getBottom(density)
     val pad = with(density) {
-        androidx.compose.foundation.layout.PaddingValues(
-            start = sys.getLeft(this, dir).toDp(),
-            end = sys.getRight(this, dir).toDp(),
+        androidx.compose.foundation.layout.PaddingValues.Absolute(      // real left/right: 'start' is the right side in Hebrew
+            left = sys.getLeft(this, dir).toDp(),
+            right = sys.getRight(this, dir).toDp(),
             top = (sys.getTop(this) - topPx).coerceAtLeast(0).toDp(),
             bottom = (maxOf(sys.getBottom(this), ime) - gapPx).coerceAtLeast(0).toDp()
         )

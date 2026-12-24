@@ -16,8 +16,8 @@ android {
         targetSdk = 35
         versionCode = 15
         versionName = project.findProperty("ver") as String? ?: appVersionName      // -Pver: tests of the update check
-        // arm64 = every phone of the last years; the emulator tests build the same thing with -Pabi=x86_64
-        ndk { abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a") }
+        // one APK for all ARM phones and tablets, 64-bit and 32-bit; the emulator tests build the same thing with -Pabi=x86_64
+        ndk { abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a,armeabi-v7a").split(",") }
     }
 
     androidResources {

@@ -72,7 +72,7 @@ fun TopBar(act: ViewerActivity) {
     val s = act.session; val ui = act.ui
     var menu by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
-      Column(Modifier.padding(top = topInset(ui))) {
+      Column(Modifier.sideInsets().padding(top = topInset(ui))) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -183,8 +183,8 @@ fun QuickPenButton(act: ViewerActivity) {
     val ver = ui.styleVersion
     val qc = remember(ver) { act.docView.quickPenStyle.color }
     val qw = remember(ver) { act.docView.quickPenStyle.width }
-    val bottom = if (ui.barsVisible) with(LocalDensity.current) { ui.bottomBarPx.toDp() } + 16.dp else bottomInset(ui) + 16.dp
-    Box(Modifier.fillMaxSize().padding(end = 14.dp, bottom = bottom), contentAlignment = Alignment.BottomEnd) {
+    val bottom = freeBottom(ui) + 16.dp
+    Box(Modifier.fillMaxSize().sideInsets().padding(end = 14.dp, bottom = bottom), contentAlignment = Alignment.BottomEnd) {
         Column(horizontalAlignment = Alignment.End) {
             AnimatedVisibility(ui.quickPaletteOpen) {
                 Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -222,7 +222,7 @@ fun QuickPenButton(act: ViewerActivity) {
 @Composable
 fun ToolBanners(act: ViewerActivity) {
     val ui = act.ui; val s = act.session; val v = act.docView
-    Box(Modifier.fillMaxSize().padding(bottom = 170.dp), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize().sideInsets().padding(bottom = freeBottom(ui) + 48.dp), contentAlignment = Alignment.BottomCenter) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (s.annots.any { it is Annot.Redact }) {
                 Banner(Icons.Filled.FormatColorFill, stringResource(R.string.redact_pending, s.annots.count { it is Annot.Redact })) {
@@ -279,7 +279,7 @@ fun SearchBar(act: ViewerActivity) {
         view.goToPage(h.page, true, PointF(h.rect.centerX(), h.rect.centerY()))
     }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
-        Column(Modifier.padding(top = topInset(ui))) {
+        Column(Modifier.sideInsets().padding(top = topInset(ui))) {
             Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { ui.searchOpen = false; s.clearSearch(); view.currentHit = null }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
@@ -319,6 +319,21 @@ fun topInset(ui: ViewerUi): androidx.compose.ui.unit.Dp {
     val raw = WindowInsets.statusBars.getTop(d)
     return with(d) { (raw - ui.rootTopPx).coerceIn(0, 64.dp.roundToPx()).toDp() }
 }
+
+/** Keeps controls away from the phone buttons and the camera hole at the sides of a phone held sideways. */
+@Composable
+fun Modifier.sideInsets(): Modifier =
+    windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal))
+
+/** Where the free area starts, below whatever is shown at the top right now. */
+@Composable
+fun freeTop(ui: ViewerUi): androidx.compose.ui.unit.Dp =
+    if (ui.barsVisible || ui.searchOpen || ui.tool != Tool.NONE) maxOf(with(LocalDensity.current) { ui.topBarPx.toDp() }, topInset(ui)) else topInset(ui)
+
+/** Height taken at the bottom by whatever is shown there right now. */
+@Composable
+fun freeBottom(ui: ViewerUi): androidx.compose.ui.unit.Dp =
+    if (ui.barsVisible || ui.tool != Tool.NONE) maxOf(with(LocalDensity.current) { ui.bottomBarPx.toDp() }, bottomInset(ui)) else bottomInset(ui)
 
 /** Bottom inset: navigation bar height counted once, capped (3-button bar = 48dp). */
 @Composable
