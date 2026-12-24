@@ -92,10 +92,10 @@ jobs:
           script: python3 .github/ui-test/ui_test.py apk/app-release.apk ${{ matrix.part }}
 
       - name: Validate PDF/A with veraPDF
-        if: matrix.part == 'features'
+        if: always() && matrix.part == 'features'
         run: |
           ls shots/pdfa_*.pdf
-          docker run --rm -v "$PWD/shots:/data" ghcr.io/verapdf/cli:latest --flavour 2b --format text -v /data/pdfa_hebrew.pdf /data/pdfa_form.pdf | tee shots/verapdf.txt || true
+          docker run --rm -v "$PWD/shots:/data" verapdf/cli:latest --flavour 2b --format text -v /data/pdfa_hebrew.pdf /data/pdfa_form.pdf | tee shots/verapdf.txt || true
           test "$(grep -c '^PASS' shots/verapdf.txt)" = "2"
 
       - name: Upload screenshots
