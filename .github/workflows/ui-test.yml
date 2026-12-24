@@ -8,19 +8,11 @@ on:
     branches: [ main ]
 
 jobs:
-  ui:
-    # as part of a release build it always runs; as its own workflow only on request
+  apk:
     if: github.workflow != 'UI test (emulator)' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui-test]')
     runs-on: ubuntu-latest
-    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-
-      - name: Enable KVM (hardware-accelerated emulator)
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
 
       - uses: actions/setup-java@v4
         with:
@@ -33,6 +25,34 @@ jobs:
 
       - name: Build test APK (same minified build as the release, for the emulator's processor, test key)
         run: gradle :app:assembleRelease -Pabi=x86_64 -Pver=1.0.0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 1
+
+  ui:
+    needs: apk
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [ safety, features, pictures ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-apk
+          path: apk
+
+      - name: Enable KVM (hardware-accelerated emulator)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
 
       - name: Cache emulator snapshot
         uses: actions/cache@v4
@@ -69,9 +89,10 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           disable-animations: true
-          script: python3 .github/ui-test/ui_test.py app/build/outputs/apk/release/app-release.apk ${{ contains(github.event.head_commit.message, '[safety]') && '--safety-only' || '' }}
+          script: python3 .github/ui-test/ui_test.py apk/app-release.apk ${{ matrix.part }}
 
       - name: Validate PDF/A with veraPDF
+        if: matrix.part == 'features'
         run: |
           ls shots/pdfa_*.pdf
           docker run --rm -v "$PWD/shots:/data" ghcr.io/verapdf/cli:latest --flavour 2b --format text -v /data/pdfa_hebrew.pdf /data/pdfa_form.pdf | tee shots/verapdf.txt || true
@@ -81,6 +102,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ui-shots
+          name: ui-shots-${{ matrix.part }}
           path: shots/
           retention-days: 3

@@ -151,7 +151,13 @@ def setup():
     sh("settings put global transition_animation_scale 0")
     sh("settings put global animator_duration_scale 0")
     apk = sys.argv[1]
-    log(adb("install", "-r", "-g", apk, timeout=240).stdout.decode(errors="ignore").strip())
+    adb("uninstall", PKG)          # the cached emulator may hold an older copy with another key
+    r = adb("install", "-g", apk, timeout=240)
+    log((r.stdout + r.stderr).decode(errors="ignore").strip())
+    want = sh(f"dumpsys package {PKG} | grep versionName").strip()
+    log("  installed: " + want)
+    if r.returncode != 0 or "versionName=1.0.0" not in want:
+        raise RuntimeError("the build under test is not installed")
     sh(f"cmd locale set-app-locales {PKG} --user 0 --locales iw-IL")
     log("  app locale: " + sh(f"cmd locale get-app-locales {PKG} --user 0").strip())
     # skip the first-run language picker; give the app a sample file
@@ -453,29 +459,30 @@ if __name__ == "__main__":
     bad = []
     try:
         setup()
-        if "--no-safety" not in sys.argv:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            sys.modules["ui_test"] = sys.modules["__main__"]
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        sys.modules["ui_test"] = sys.modules["__main__"]
+        part = sys.argv[2] if len(sys.argv) > 2 else "all"
+        if part in ("safety", "all"):
             import safety_test
             bad += safety_test.run()
+        if part in ("features", "all"):
             import features_test
             bad += features_test.run()
-        if "--safety-only" in sys.argv:
-            raise SystemExit(1 if bad else 0)
-        try:
+        if part in ("pictures", "all"):
             images_tests()
-        except Exception as e:
-            log(f"!! images tests error: {e}")
-        try:
             scan_tests()
-        except Exception as e:
-            log(f"!! scan tests error: {e}")
-        if "--full" in sys.argv:
-            for m in ("light", "dark"):
-                try:
-                    run(m)
-                except Exception as e:
-                    log(f"!! {m} crashed: {e}")
+            rep = open(os.path.join(OUT, "report.txt"), encoding="utf-8").read()
+            md5 = re.findall(r"tilted.jpg md5=(\w+)", rep)[-1]
+            for name, ok in (("untouched picture → PDF is identical to the source", f"[images_untouched] page 1: image 3000x4000 filter=/DCTDecode" in rep and re.search(r"\[images_untouched\].*md5=" + md5, rep)),
+                             ("lossless scan is identical to the source", re.search(r"\[lossless\].*md5=" + md5, rep)),
+                             ("corrected picture", "[images_auto] page 1" in rep), ("300 DPI scan", "[high_auto] page 1" in rep),
+                             ("48 MP picture at full quality", "[max_big] page 1" in rep), ("picture inserted into a document", "insert picture edit screen: חזרה למקור" in rep)):
+                log(f"  {'PASS' if ok else 'FAIL'}: {name}")
+                if not ok:
+                    bad.append(name)
+    except Exception as e:
+        import traceback
+        log(traceback.format_exc()); bad.append(repr(e))
     finally:
         # crash check
         crashes = sh("logcat -d -b crash")
