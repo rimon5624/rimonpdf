@@ -37,6 +37,16 @@ def draw():
     return ok
 
 
+def field(i):
+    """Focus the i-th text field."""
+    root = U.dump()
+    f = [U.bounds(n) for n in root.iter("node") if n.get("class") == "android.widget.EditText" and U.bounds(n)] if root is not None else []
+    if i < len(f):
+        sh(f"input tap {f[i][0]} {f[i][1]}"); time.sleep(1)
+    else:
+        log(f"  !! text field {i} not found ({len(f)})")
+
+
 def pages_annots(path):
     from pypdf import PdfReader
     r = PdfReader(path)
@@ -158,8 +168,8 @@ def documents():
     put(".github/ui-test/sample.pdf", "pw.pdf")
     view("pw.pdf")
     if tap("עוד", exact=True) and tap("סיסמה", scroll=True, sx=300, wait=2):
-        for lb in ("סיסמה חדשה", "אימות סיסמה"):
-            tap(lb, wait=1); sh("input text Test1234"); time.sleep(1)
+        for i in (0, 1):
+            field(i); sh("input text Test1234"); time.sleep(1)
         shot("s23_password"); back(1)
         tap("הגדרת סיסמה", exact=True, wait=2)
         tap("שמירה", exact=True, wait=6); shot("s24_password_saved")
@@ -170,7 +180,7 @@ def documents():
         check("AES-256 encryption", e.get("/V") == 5 and r.is_encrypted, f"V={e.get('/V')} R={e.get('/R')}")
         view("pw.pdf"); shot("s25_password_ask")
         check("password is asked", find("המסמך מוגן בסיסמה"))
-        tap("סיסמה", exact=True, wait=1); sh("input text Test1234"); sh("input keyevent 66"); time.sleep(1); back(1)
+        field(0); sh("input text Test1234"); time.sleep(1); back(1)
         tap("פתיחה", exact=True, wait=5); shot("s26_password_open")
         check("AES-256 file opens with the password", find("עמודים", True) and not find("המסמך מוגן בסיסמה"))
 
