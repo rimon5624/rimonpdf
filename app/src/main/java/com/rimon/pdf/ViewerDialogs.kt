@@ -92,6 +92,7 @@ fun ViewerDialogs(act: ViewerActivity) {
         is Dlg.Calibrate -> CalibrateDialog(act, close)
         is Dlg.Profile -> ProfileDialog(close)
         is Dlg.AutoScroll -> AutoScrollDialog(act, close)
+        is Dlg.SignedWarning -> SignedWarningDialog(act, d.thenFinish, close)
     }
 }
 
@@ -836,6 +837,37 @@ fun ExistingDialog(act: ViewerActivity, e: ExistingAnnot, close: () -> Unit) {
     )
 }
 
+/** Unsaved work of a previous session was found. */
+@Composable
+fun DraftDialog(time: Long, restore: () -> Unit, discard: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = {},
+        icon = { Icon(Icons.Filled.Restore, null) },
+        title = { Text(stringResource(R.string.draft_title)) },
+        text = { Text(stringResource(R.string.draft_body, android.text.format.DateFormat.getDateFormat(LocalContext.current).format(java.util.Date(time)) + " " +
+            android.text.format.DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(time)))) },
+        confirmButton = { Button(onClick = restore) { Text(stringResource(R.string.draft_restore)) } },
+        dismissButton = { TextButton(onClick = discard) { Text(stringResource(R.string.draft_discard), color = MaterialTheme.colorScheme.error) } }
+    )
+}
+
+@Composable
+fun SignedWarningDialog(act: ViewerActivity, thenFinish: Boolean, close: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = close,
+        icon = { Icon(Icons.Filled.Verified, null) },
+        title = { Text(stringResource(R.string.signed_warn_title)) },
+        text = { Text(stringResource(R.string.signed_warn_body)) },
+        confirmButton = { Button(onClick = { close(); act.saveCopy(thenFinish) }) { Text(stringResource(R.string.signed_warn_copy)) } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { close(); act.save(thenFinish, signedOk = true) }) { Text(stringResource(R.string.signed_warn_overwrite), color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = close) { Text(stringResource(R.string.cancel)) }
+            }
+        }
+    )
+}
+
 @Composable
 fun ConfirmExitDialog(act: ViewerActivity, close: () -> Unit) {
     AlertDialog(
@@ -845,7 +877,7 @@ fun ConfirmExitDialog(act: ViewerActivity, close: () -> Unit) {
         confirmButton = { Button(onClick = { close(); act.save(thenFinish = true) }) { Text(stringResource(R.string.save)) } },
         dismissButton = {
             Row {
-                TextButton(onClick = { close(); act.finish() }) { Text(stringResource(R.string.discard), color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = { close(); act.session.discard = true; act.finish() }) { Text(stringResource(R.string.discard), color = MaterialTheme.colorScheme.error) }
                 TextButton(onClick = close) { Text(stringResource(R.string.cancel)) }
             }
         }

@@ -579,6 +579,7 @@ object PdfOps {
                 } else true
             }
             page.annotations = keep
+            PdfPurge.removeWidgets(doc, annots.filterIndexed { i, a -> i in removeIdx && a.subtype == "Widget" }.map { it.cosObject })
         }
     }
 
@@ -664,7 +665,7 @@ object PdfOps {
     }
 
     fun deletePages(src: File, dst: File, pages: Collection<Int>) = edit(src, dst) { doc ->
-        pages.sortedDescending().forEach { if (doc.numberOfPages > 1) doc.removePage(it) }
+        if (pages.toSet().size < doc.numberOfPages) PdfPurge.remove(doc, pages)
     }
 
     fun movePage(src: File, dst: File, from: Int, to: Int) = edit(src, dst) { doc ->
@@ -691,13 +692,11 @@ object PdfOps {
         doc.pages.insertAfter(np, ref)
     }
 
-    fun extractPages(src: File, dst: File, pages: List<Int>) {
-        load(src).use { doc ->
-            PDDocument().use { out ->
-                pages.sorted().forEach { out.importPage(doc.getPage(it)) }
-                dst.parentFile?.mkdirs(); out.save(dst)
-            }
-        }
+    fun extractPages(src: File, dst: File, pages: List<Int>) = edit(src, dst) { doc ->
+        // delete the others (with their content) instead of importing pages: imported links can drag whole other pages along
+        val keep = pages.toSet()
+        PdfPurge.remove(doc, (0 until doc.numberOfPages).filter { it !in keep })
+        for (k in listOf("Outlines", "Names", "Dests", "OpenAction")) doc.documentCatalog.cosObject.removeItem(COSName.getPDFName(k))
     }
 
     fun merge(files: List<File>, dst: File) {
@@ -728,7 +727,8 @@ object PdfOps {
         load(src).use { doc ->
             val ap = AccessPermission()
             val pol = StandardProtectionPolicy(ownerPw.ifEmpty { userPw }, userPw, ap)
-            pol.encryptionKeyLength = 128
+            pol.encryptionKeyLength = 256     // AES-256
+            pol.isPreferAES = true
             doc.protect(pol)
             doc.save(dst)
         }

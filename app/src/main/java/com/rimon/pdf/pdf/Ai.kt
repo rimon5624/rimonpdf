@@ -18,10 +18,25 @@ import java.net.URL
  * Free tier with usage limits; usage beyond the free quota is PAID (billed by Google).
  */
 object Gemini {
-    const val DEFAULT_MODEL = "gemini-2.5-flash"
+    const val DEFAULT_MODEL = "gemini-3.8-flash"
+    /** Called when a retired model was replaced automatically. */
+    var onModelReplaced: ((String) -> Unit)? = null
+    private val FLASH = Regex("gemini-(\\d+)(?:\\.(\\d+))?-flash")
+
+    /** Newest stable Flash model of the list. */
+    fun bestModel(models: List<String>): String? =
+        models.mapNotNull { m -> FLASH.matchEntire(m)?.let { r -> m to (r.groupValues[1].toInt() * 1000 + (r.groupValues[2].toIntOrNull() ?: 0)) } }.maxByOrNull { it.second }?.first
+            ?: models.filter { "flash" in it && "image" !in it && "tts" !in it && "live" !in it }.maxOrNull() ?: models.firstOrNull()
     private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
 
-    fun generate(key: String, model: String, prompt: String, pdf: File?): String {
+    /** Models are retired from time to time (HTTP 404): then the newest available Flash model is used and remembered. */
+    fun generate(key: String, model: String, prompt: String, pdf: File?): String = try { call(key, model, prompt, pdf) } catch (e: GeminiHttpException) {
+        if (e.code != 404) throw e
+        val next = bestModel(listModels(key).filter { it != model.removePrefix("models/") }) ?: throw e
+        call(key, next, prompt, pdf).also { onModelReplaced?.invoke(next) }
+    }
+
+    private fun call(key: String, model: String, prompt: String, pdf: File?): String {
         val parts = JSONArray()
         if (pdf != null) {
             val b64 = Base64.encodeToString(pdf.readBytes(), Base64.NO_WRAP)
@@ -40,7 +55,7 @@ object Gemini {
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         if (code !in 200..299) {
             val msg = try { JSONObject(text).getJSONObject("error").getString("message") } catch (e: Exception) { text.take(300) }
-            throw IllegalStateException("Gemini $code: $msg")
+            throw GeminiHttpException(code, msg)
         }
         val json = JSONObject(text)
         val cands = json.optJSONArray("candidates") ?: throw IllegalStateException("Empty answer")

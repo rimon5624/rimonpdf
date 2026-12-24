@@ -54,6 +54,15 @@ object PdfTools {
         PDDocument.load(file).use { if (it.isEncrypted) Security.RESTRICTED else Security.NONE }
     } catch (e: InvalidPasswordException) { Security.PASSWORD } catch (e: Exception) { Security.NONE }
 
+    /** The file carries at least one digital signature (editing it makes the signature invalid). */
+    fun isSigned(file: File): Boolean = try { PdfOps.load(file).use { it.signatureDictionaries.isNotEmpty() } } catch (e: Throwable) { false }
+
+    /** Opens the finished file again before it replaces anything. */
+    fun check(file: File, password: String?, pages: Int) {
+        val n = PdfOps.load(file, password).use { it.numberOfPages }
+        if (n != pages) throw java.io.IOException("pages $n / $pages")
+    }
+
     /** Removes owner restrictions (print/copy/edit locks). Needs no password. */
     fun stripSecurity(src: File, dst: File) {
         PDDocument.load(src).use { doc -> doc.isAllSecurityToBeRemoved = true; doc.save(dst) }
@@ -87,12 +96,9 @@ object PdfTools {
         PdfOps.load(src).use { doc ->
             for ((pi, pair) in renders) {
                 val (bmp, size) = pair
-                val old = doc.getPage(pi)
-                val np = PDPage(PDRectangle(size.w, size.h))
+                val np = PdfPurge.blank(doc, doc.getPage(pi), size.w, size.h)
                 val img = JPEGFactory.createFromImage(doc, bmp, 0.9f)
                 PDPageContentStream(doc, np).use { it.drawImage(img, 0f, 0f, size.w, size.h) }
-                doc.pages.insertBefore(np, old)
-                doc.removePage(old)
                 bmp.recycle()
             }
             PdfOps.saveTo(doc, dst)

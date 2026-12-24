@@ -78,6 +78,12 @@ class ScanController(private val act: MainActivity) {
     var review by mutableStateOf<ScanReviewState?>(null)
     private var nameOverride: String? = null
 
+    companion object { const val SCAN = "scan"; const val IMAGES = "images"; const val EDIT = "edit" }
+    private var reviewKind = SCAN
+    /** Pages being processed now: if the screen is destroyed meanwhile, they come back to the edit screen. */
+    private var processing: List<ScanPage>? = null
+    private val pendingDir get() = File(act.noBackupFilesDir, "pending")
+
     private var opts = Prefs.scanOptions()
     private val queue = ArrayDeque<ScanOutput>()
     private var asking: ScanOutput? = null
@@ -107,14 +113,72 @@ class ScanController(private val act: MainActivity) {
         if (uris.isEmpty()) return
         pageImages = uris
         nameOverride = null
+        reviewKind = SCAN
         startPages(uris.map { ScanPage(it, PageEdit.defaults(opts)) }, opts.review)
     }
 
     fun pickImages() = act.scanImagesLauncher.launch("image/*")
 
-    private fun startPages(pages: List<ScanPage>, edit: Boolean) {
-        if (edit) review = ScanReviewState(pages, opts, onDone = { done -> review = null; if (done.isNotEmpty()) process(done) }, onCancel = { review = null })
-        else process(pages)
+    private fun startPages(pages: List<ScanPage>, edit: Boolean) { if (edit) openReview(reviewKind, pages, nameOverride) else process(pages) }
+
+    /** The edit screen for a scan, for pictures → PDF, or for a saved scan. */
+    fun openReview(kind: String, pages: List<ScanPage>, name: String?) {
+        reviewKind = kind; nameOverride = name
+        review = if (kind == IMAGES) {
+            val q = Prefs.imageQuality
+            ScanReviewState(pages, ScanOptions(quality = q),
+                onDone = { done -> review = null; if (done.isNotEmpty()) { processing = done; act.produce(str(R.string.creating_pdf), "Images", { processing = null }) { out -> PdfOps.imagesToPdfEdited(act, done, out, q) } } },
+                onCancel = { review = null }, title = R.string.review_title_images, imagesMode = true)
+        } else ScanReviewState(pages, opts, onDone = { done -> review = null; if (done.isNotEmpty()) process(done) }, onCancel = { review = null })
+    }
+
+    // ---------------- surviving the system closing the screen ----------------
+    fun saveState(): String? {
+        val pages = review?.pages?.toList() ?: processing ?: return null
+        return JSONObject().put("kind", reviewKind).put("name", nameOverride ?: "").put("index", review?.index ?: 0).put("pages", Json.pages(pages)).toString()
+    }
+
+    fun restoreState(s: String) {
+        try {
+            val o = JSONObject(s)
+            val pages = Json.pages(o.getJSONArray("pages")).filter { p -> p.src.scheme != "file" || File(p.src.path ?: "").exists() }
+            if (pages.isEmpty()) return
+            val kind = o.getString("kind")
+            opts = Prefs.scanOptions().let { if (kind == EDIT) it.copy(splitBlank = false, smartName = false) else it }
+            pageImages = pages.map { it.src }
+            openReview(kind, pages, o.getString("name").ifEmpty { null })
+            review?.index = o.optInt("index").coerceIn(0, pages.lastIndex)
+        } catch (e: Exception) { e.printStackTrace() }
+    }
+
+    private fun pendingJson() = File(pendingDir, "pending.json")
+
+    /** Finished scans that were not saved yet are listed on disk before the "save as" screen opens. */
+    private fun persistPending() {
+        val all = listOfNotNull(asking) + queue
+        if (all.isEmpty()) { pendingJson().delete(); return }
+        val a = org.json.JSONArray()
+        all.forEach { a.put(JSONObject().put("f", it.file.path).put("n", it.name).put("c", it.category).put("p", it.pages).put("t", it.text)) }
+        pendingDir.mkdirs(); pendingJson().writeText(a.toString())
+    }
+
+    private fun readPending(): List<ScanOutput> = try {
+        val a = org.json.JSONArray(pendingJson().readText())
+        (0 until a.length()).map { i -> val o = a.getJSONObject(i); ScanOutput(File(o.getString("f")), o.getString("n"), o.getString("c"), o.getInt("p"), o.getString("t")) }.filter { it.file.length() > 0 }
+    } catch (e: Exception) { emptyList() }
+
+    /** App start: scans whose saving was interrupted are stored inside the app and shown. */
+    fun recoverPending() {
+        val list = readPending()
+        val keep = list.map { it.file.path }.toSet()
+        pendingDir.listFiles()?.forEach { if (it.extension == "pdf" && it.path !in keep) it.delete() }
+        if (list.isEmpty()) return
+        act.lifecycleScope.launch {
+            list.forEach { saveInternal(it) }
+            pendingJson().delete()
+            act.recents = Prefs.recents(); showResults = saved.isNotEmpty()
+            toast(str(R.string.scan_recovered))
+        }
     }
 
     /** Pictures from the gallery or shared from another app → the same editing + processing. They are copied first, so nothing is lost if access expires. */
@@ -127,6 +191,7 @@ class ScanController(private val act: MainActivity) {
             act.busy = null
             if (local.isEmpty()) { toast(str(R.string.error_generic)); return@launch }
             pageImages = local
+            reviewKind = SCAN
             startPages(local.map { ScanPage(it, PageEdit.defaults(opts)) }, true)
         }
     }
@@ -162,6 +227,7 @@ class ScanController(private val act: MainActivity) {
                 else -> {
                     nameOverride = name.removeSuffix(".pdf") + "_" + str(R.string.edited_suffix)
                     pageImages = files.map { Uri.fromFile(it) }
+                    reviewKind = EDIT
                     startPages(files.map { ScanPage(Uri.fromFile(it), PageEdit(autoDeskew = false, filter = PageFilter.ORIGINAL)) }, true)
                 }
             }
@@ -170,6 +236,7 @@ class ScanController(private val act: MainActivity) {
 
     private fun process(pages: List<ScanPage>) {
         saved.clear(); codes = emptyList(); aiAnswer = null
+        processing = pages
         act.lifecycleScope.launch {
             act.busy = str(R.string.scan_processing)
             try {
@@ -187,16 +254,24 @@ class ScanController(private val act: MainActivity) {
                 codes = withContext(Dispatchers.IO) { readCodes(pages.map { it.src }) }
                 act.progress = null; act.busy = null
                 if (outs.isEmpty()) { toast(str(R.string.error_generic)); return@launch }
-                queue.clear(); queue.addAll(outs)
+                queue.clear()
+                queue.addAll(withContext(Dispatchers.IO) {
+                    pendingDir.mkdirs()
+                    outs.map { o -> val t = File(pendingDir, o.file.name); if (o.file.renameTo(t)) o.copy(file = t) else o }
+                })
+                persistPending(); processing = null
                 if (Prefs.scansFolder.isNotBlank()) {
                     while (queue.isNotEmpty()) {
                         val o = queue.removeFirst()
                         val uri = withContext(Dispatchers.IO) { saveToFolder(o) }
-                        if (uri != null) finalize(o, uri) else { saveInternal(o) }
+                        if (uri != null) finalize(o, uri) else { saveInternal(o); toast(str(R.string.scan_folder_failed)) }
+                        persistPending()
                     }
                     afterAll()
                 } else askNext()
             } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                processing = null
                 act.progress = null; act.busy = null
                 toast(if (e is OutOfMemoryError) str(R.string.out_of_memory) else (e.message ?: str(R.string.error_generic)))
             }
@@ -250,35 +325,40 @@ class ScanController(private val act: MainActivity) {
         var parentDoc = DocumentsContract.getTreeDocumentId(tree)
         if (Prefs.scansByCategory) findOrCreateDir(tree, parentDoc, categoryLabel(o.category))?.let { parentDoc = it }
         val uri = DocumentsContract.createDocument(act.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, parentDoc), "application/pdf", o.name)
-        uri?.also { u -> act.contentResolver.openOutputStream(u, "wt")!!.use { out -> o.file.inputStream().use { it.copyTo(out) } } }
+        uri?.also { u ->
+            try { SafeIo.copyToUri(act, o.file, u) } catch (e: Throwable) { try { DocumentsContract.deleteDocument(act.contentResolver, u) } catch (_: Exception) { }; throw e }
+        }
     } catch (e: Throwable) { null }
 
     private fun askNext() {
         val o = queue.removeFirstOrNull()
-        if (o == null) { afterAll(); return }
         asking = o
+        persistPending()
+        if (o == null) { afterAll(); return }
         act.scanSaveLauncher.launch(o.name)
     }
 
     fun onAskSaved(uri: Uri?) {
+        if (asking == null) readPending().let { l -> asking = l.firstOrNull(); queue.clear(); queue.addAll(l.drop(1)) }   // the process was restarted meanwhile
         val o = asking ?: return
-        asking = null
         act.lifecycleScope.launch {
             if (uri != null) {
                 try {
-                    withContext(Dispatchers.IO) { act.contentResolver.openOutputStream(uri, "wt")!!.use { out -> o.file.inputStream().use { it.copyTo(out) } } }
+                    withContext(Dispatchers.IO) { SafeIo.copyToUri(act, o.file, uri) }
                     try { act.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {}
                     finalize(o, uri)
-                } catch (e: Exception) { saveInternal(o) }
+                } catch (e: Exception) { saveInternal(o); toast(str(R.string.save_failed_kept)) }
             } else saveInternal(o)
             askNext()
         }
     }
 
     private suspend fun saveInternal(o: ScanOutput) {
-        val f = File(act.filesDir, "scans/${o.category}/${o.name}").apply { parentFile?.mkdirs() }
-        withContext(Dispatchers.IO) { o.file.copyTo(f, true) }
-        finalize(o, FileProvider.getUriForFile(act, "${act.packageName}.files", f))
+        // never replace an earlier scan that happens to have the same name
+        val f = withContext(Dispatchers.IO) {
+            SafeIo.unique(File(act.filesDir, "scans/${o.category}/${o.name}").apply { parentFile?.mkdirs() }).also { o.file.copyTo(it) }
+        }
+        finalize(o.copy(name = f.name), FileProvider.getUriForFile(act, "${act.packageName}.files", f))
     }
 
     private suspend fun finalize(o: ScanOutput, uri: Uri) {
@@ -312,7 +392,7 @@ class ScanController(private val act: MainActivity) {
     // ---------------- receipts & bills ----------------
     private suspend fun extractReceipt(o: ScanOutput): ReceiptData {
         val local = ScanPipeline.receipt(o.text)
-        if (Prefs.geminiKey.isBlank()) return local
+        if (Prefs.geminiKey.isBlank() || !Prefs.aiReceipts) return local
         return try {
             val ans = withContext(Dispatchers.IO) {
                 Gemini.generate(Prefs.geminiKey, Prefs.geminiModel,
@@ -333,7 +413,7 @@ class ScanController(private val act: MainActivity) {
     fun reminder(s: SavedScan) {
         act.lifecycleScope.launch {
             var due = ScanPipeline.dueDate(s.text)
-            if (due == null && Prefs.geminiKey.isNotBlank()) {
+            if (due == null && Prefs.geminiKey.isNotBlank() && Prefs.aiReceipts) {
                 try {
                     val ans = withContext(Dispatchers.IO) {
                         Gemini.generate(Prefs.geminiKey, Prefs.geminiModel, "What is the payment due date in this bill? Reply only YYYY-MM-DD, or none.", s.local)
@@ -383,7 +463,7 @@ class ScanController(private val act: MainActivity) {
                 val out = File(act.cacheDir, "scanout/fill_${System.currentTimeMillis()}.pdf")
                 val n = withContext(Dispatchers.IO) {
                     val c = ScanPipeline.makeFillable(s.local, out)
-                    act.contentResolver.openOutputStream(s.uri, "wt")!!.use { o -> out.inputStream().use { it.copyTo(o) } }
+                    SafeIo.copyToUri(act, out, s.uri, act.cacheDir)
                     out.copyTo(s.local, true); c
                 }
                 act.busy = null
@@ -788,5 +868,7 @@ fun ScanSettings(act: MainActivity) {
     SwitchRow(stringResource(R.string.scans_by_category), byCat) { byCat = it; Prefs.scansByCategory = it }
     SwitchRow(stringResource(R.string.drive_auto), drive) { drive = it; Prefs.driveBackup = it }
     SwitchRow(stringResource(R.string.ai_classify), aiCls) { aiCls = it; Prefs.aiClassify = it }
+    var aiRec by remember { mutableStateOf(Prefs.aiReceipts) }
+    SwitchRow(stringResource(R.string.ai_receipts), aiRec) { aiRec = it; Prefs.aiReceipts = it }
     Text(stringResource(R.string.ai_classify_note), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

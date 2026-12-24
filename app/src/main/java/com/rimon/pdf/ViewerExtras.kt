@@ -34,8 +34,18 @@ object Lock {
     fun available(ctx: Context) =
         BiometricManager.from(ctx).canAuthenticate(BIOMETRIC_WEAK or DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
 
+    /** The app was in the background longer than this → ask again. Long enough for file pickers and the system lock screen. */
+    private const val GRACE_MS = 60_000L
+    private var leftAt = 0L
+    fun appLeft() { leftAt = android.os.SystemClock.elapsedRealtime() }
+    fun appBack() { if (leftAt != 0L && android.os.SystemClock.elapsedRealtime() - leftAt > GRACE_MS) unlocked = false; leftAt = 0L }
+
+    /** Without a screen lock on the phone nothing can be verified, so the content stays closed. */
     fun authenticate(act: FragmentActivity, title: String, onResult: (Boolean) -> Unit) {
-        if (!available(act)) { onResult(true); return }
+        if (!available(act)) {
+            android.widget.Toast.makeText(act, R.string.lock_missing, android.widget.Toast.LENGTH_LONG).show()
+            onResult(false); return
+        }
         val prompt = BiometricPrompt(act, ContextCompat.getMainExecutor(act), object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { unlocked = true; onResult(true) }
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) { onResult(false) }

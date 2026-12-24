@@ -219,6 +219,10 @@ object Prefs {
     var faxDomain: String
         get() = sp.getString("fax_domain", "")!!
         set(v) = sp.edit().putString("fax_domain", v.trim().removePrefix("@")).apply()
+    /** Send receipts / bills to Gemini to read the details. Off until the user turns it on. */
+    var aiReceipts: Boolean
+        get() = sp.getBoolean("ai_receipts", false)
+        set(v) = sp.edit().putBoolean("ai_receipts", v).apply()
     var aiClassify: Boolean
         get() = sp.getBoolean("ai_classify", false)
         set(v) = sp.edit().putBoolean("ai_classify", v).apply()

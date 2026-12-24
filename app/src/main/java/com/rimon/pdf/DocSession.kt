@@ -32,7 +32,19 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
         private set
     var existing by mutableStateOf(listOf<ExistingAnnot>())
         private set
-    var dirty by mutableStateOf(false)
+    private var dirtyState by mutableStateOf(false)
+    /** Unsaved changes. Every change also refreshes the recovery draft on disk. */
+    var dirty: Boolean
+        get() = dirtyState
+        set(v) { dirtyState = v; if (v) scheduleDraft() else dropDraft() }
+    /** The file was digitally signed when opened: saving changes makes the signature invalid. */
+    var signed by mutableStateOf(false)
+    /** Unsaved work of a previous session was found; waiting for the user's choice. */
+    var draftFound by mutableStateOf<Draft?>(null)
+    /** Current page, kept in the draft. */
+    var pageForDraft: () -> Int = { 0 }
+    /** The user chose to throw the changes away. */
+    var discard = false
     var canUndo by mutableStateOf(false)
     var canRedo by mutableStateOf(false)
     var pageCount by mutableStateOf(0)
@@ -54,7 +66,7 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     var onEngine: ((RenderEngine, Boolean) -> Unit)? = null
     var onTextReady: ((Int) -> Unit)? = null
 
-    private val workDir = File(ctx.cacheDir, "work/" + System.currentTimeMillis()).apply { mkdirs() }
+    private var workDir = Drafts.newDir(ctx)
     private var version = 0
     var cur: File = File(workDir, "v0.pdf")
         private set
@@ -74,7 +86,54 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     // Open
     // ======================================================================
 
-    fun open(uri: Uri) {
+    /** [autoRestore]: the system re-created the screen, so unsaved work comes back without asking. */
+    fun open(uri: Uri, autoRestore: Boolean = false) {
+        sourceUri = uri
+        val d = Drafts.find(ctx, uri.toString())
+        if (d != null) {
+            if (autoRestore) { openDraft(d); return }
+            title = displayName(uri); loading = false; draftFound = d
+            return
+        }
+        openFile(uri)
+    }
+
+    fun answerDraft(restore: Boolean) {
+        val d = draftFound ?: return
+        draftFound = null
+        if (restore) openDraft(d) else { Drafts.delete(d); sourceUri?.let { openFile(it) } }
+    }
+
+    fun openDraft(d: Draft) {
+        val unused = workDir
+        workDir = d.dir; Drafts.take(d.dir); Drafts.release(unused); unused.delete()
+        sourceUri = Uri.parse(d.uri); title = d.title
+        bookmarks = Prefs.bookmarks(d.uri)
+        Prefs.measureScale(d.uri)?.let { measureScale = MeasureScale(it.first, it.second) }
+        version = d.dir.listFiles()?.mapNotNull { Regex("v(\\d+)\\.pdf").matchEntire(it.name)?.groupValues?.get(1)?.toInt() }?.maxOrNull() ?: 0
+        cur = File(d.dir, d.file)
+        originalFile = File(d.dir, "v0.pdf").takeIf { it.exists() } ?: cur
+        protectPassword = d.password
+        annots = Json.annots(d.annots)
+        scope.launch {
+            loading = true
+            try {
+                openEngine(cur, keep = false)
+                signed = withContext(Dispatchers.IO) { originalFile?.let { PdfTools.isSigned(it) } ?: false }
+                dirtyState = true
+                if (d.passwordLost) error = ctx.getString(R.string.draft_password_lost)
+            } catch (e: Throwable) { error = e.message ?: e.toString() }
+            loading = false
+        }
+    }
+
+    /** Suspends until the document is open (results of system pickers can arrive before that). */
+    suspend fun awaitReady(): Boolean {
+        while (loading || draftFound != null || needPassword) delay(80)
+        return engine != null
+    }
+
+    private fun openFile(uri: Uri) {
         sourceUri = uri
         title = displayName(uri)
         bookmarks = Prefs.bookmarks(uri.toString())
@@ -105,6 +164,7 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
                     }
                     Security.NONE -> openEngine(cur, keep = false)
                 }
+                if (sec != Security.PASSWORD) { val o = originalFile; signed = withContext(Dispatchers.IO) { o != null && PdfTools.isSigned(o) } }
             } catch (e: SecurityException) {
                 needPassword = true
             } catch (e: Throwable) {
@@ -113,6 +173,28 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
             loading = false
         }
     }
+
+    // ---------------- recovery draft ----------------
+    private var draftJob: Job? = null
+    @Volatile private var left = false
+    private val draftScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun scheduleDraft() {
+        draftJob?.cancel()
+        draftJob = scope.launch { delay(700); writeDraft() }
+    }
+
+    private fun writeDraft(): Job? {
+        val u = sourceUri ?: return null
+        if (!dirtyState || engine == null) return null
+        val dir = workDir; val f = cur; val a = annots; val t = title; val pw = protectPassword; val pg = pageForDraft()
+        return draftScope.launch { try { if (dirtyState && !discard && !left) Drafts.write(dir, u.toString(), t, f, pg, pw, a) } catch (e: Exception) { e.printStackTrace() } }
+    }
+
+    /** The app goes to the background: write now, the system may close the process at any time after this. */
+    fun flushDraft() { draftJob?.cancel(); writeDraft() }
+
+    private fun dropDraft() { draftJob?.cancel(); val d = workDir; draftScope.launch { if (!dirtyState) Drafts.remove(d) } }
 
     private fun isEncryptedError(e: Throwable): Boolean =
         e is SecurityException || (e.message ?: "").contains("password", true) || (e.message ?: "").contains("encrypt", true)
@@ -292,20 +374,27 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     }
 
     suspend fun saveTo(uri: Uri): Boolean {
+        if (!awaitReady()) return false
+        val own = busy == null
+        if (own) busy = ctx.getString(R.string.saving)
         return try {
             val f = finalFile()
+            val fileAtSave = cur; val pages = pageCount; val pw = protectPassword; val dir = workDir
+            // the draft stays on disk until the new file was written and read back successfully
+            if (dirtyState) { draftJob?.cancel(); writeDraft()?.join() }
             withContext(Dispatchers.IO) {
-                ctx.contentResolver.openOutputStream(uri, "wt")!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+                PdfTools.check(f, pw, pages)
+                SafeIo.copyToUri(ctx, f, uri, dir)
             }
             if (uri != sourceUri) {
                 sourceUri = uri; title = displayName(uri)
             }
-            dirty = false
+            if (cur == fileAtSave && annots.isEmpty()) { if (dirtyState) signed = false; dirty = false }
             recordRecent()
             true
         } catch (e: Throwable) {
             e.printStackTrace(); false
-        }
+        } finally { if (own) busy = null }
     }
 
     suspend fun save(): Boolean {
@@ -507,6 +596,20 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     }
 
     fun cleanup() {
-        try { workDir.deleteRecursively() } catch (_: Throwable) {}
+        draftJob?.cancel()
+        dirtyState = false
+        val d = workDir
+        draftScope.launch { delay(300); try { d.deleteRecursively() } catch (_: Throwable) {} finally { Drafts.release(d) } }
+    }
+
+    /** Closed by the system with unsaved work: the folder stays, so it can be offered for recovery. */
+    fun leaveDraft() {
+        // written right here: when the system re-creates the screen, the next instance looks for it immediately
+        val u = sourceUri; val d = workDir
+        draftJob?.cancel()
+        if (dirtyState && u != null && engineVersion > 0)
+            try { Drafts.write(d, u.toString(), title, cur, pageForDraft(), protectPassword, annots) } catch (e: Exception) { e.printStackTrace() }
+        left = true
+        Drafts.release(d)
     }
 }

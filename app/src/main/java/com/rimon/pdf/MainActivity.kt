@@ -40,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.sp
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
@@ -71,6 +72,8 @@ class MainActivity : AppCompatActivity() {
     var unlockFile by mutableStateOf<File?>(null)      // waiting for a password
     var progress by mutableStateOf<Pair<Int, Int>?>(null)
     var folderVersion by mutableStateOf(0)
+    /** Documents with unsaved work from a previous session. */
+    var drafts by mutableStateOf(listOf<Draft>())
     val scan by lazy { ScanController(this) }
 
     companion object { const val ACTION_SCAN = "com.rimon.pdf.SCAN" }
@@ -93,6 +96,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (intent.action == ACTION_SCAN) scan.showOptions = true
         handleShared(intent)
     }
@@ -103,11 +107,12 @@ class MainActivity : AppCompatActivity() {
     val saveNewLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val f = pendingOutput ?: return@registerForActivityResult
         pendingOutput = null
-        if (uri != null) {
-            try {
-                contentResolver.openOutputStream(uri, "wt")!!.use { o -> f.inputStream().use { it.copyTo(o) } }
-                openUri(uri, persist = true)
-            } catch (e: Exception) { openFile(f) }
+        if (uri != null) lifecycleScope.launch {
+            busy = getString(R.string.saving)
+            val ok = withContext(Dispatchers.IO) { try { SafeIo.copyToUri(this@MainActivity, f, uri); true } catch (e: Exception) { false } }
+            busy = null
+            // the private copy is only needed when saving failed
+            if (ok) { f.delete(); openUri(uri, persist = true) } else { toast(R.string.save_failed_kept); openFile(f) }
         } else openFile(f)
     }
 
@@ -133,11 +138,7 @@ class MainActivity : AppCompatActivity() {
             val local = scan.copyToCache(uris, "imgin")
             busy = null
             if (local.isEmpty()) { toast(R.string.error_generic); return@launch }
-            scan.review = ScanReviewState(
-                local.map { ScanPage(it, PageEdit.ORIGINAL) }, ScanOptions(quality = q),
-                onDone = { done -> scan.review = null; if (done.isNotEmpty()) produce(getString(R.string.creating_pdf), "Images") { out -> PdfOps.imagesToPdfEdited(this@MainActivity, done, out, q) } },
-                onCancel = { scan.review = null }, title = R.string.review_title_images, imagesMode = true
-            )
+            scan.openReview(ScanController.IMAGES, local.map { ScanPage(it, PageEdit.ORIGINAL) }, null)
         }
     }
 
@@ -197,12 +198,34 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (locked) askUnlock()
-        if (intent?.action == ACTION_SCAN) scan.showOptions = true
-        if (savedInstanceState == null) handleShared(intent)
+        if (intent?.action == ACTION_SCAN && savedInstanceState == null) scan.showOptions = true
+        if (savedInstanceState == null) { scan.recoverPending(); handleShared(intent) }
+        else {
+            // the system re-created the screen: bring back the work that was in progress
+            pendingOutput = savedInstanceState.getString("out")?.let { File(it) }?.takeIf { it.exists() }
+            unlockFile = savedInstanceState.getString("unlock")?.let { File(it) }?.takeIf { it.exists() }
+            savedInstanceState.getString("review")?.let { scan.restoreState(it) }
+        }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingOutput?.let { outState.putString("out", it.path) }
+        unlockFile?.let { outState.putString("unlock", it.path) }
+        scan.saveState()?.let { outState.putString("review", it) }
+    }
+
+    /** Protected app: no screenshots and no preview in the recent-apps screen. */
+    fun updateSecure() {
+        val w = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (Prefs.appLock) window.addFlags(w) else window.clearFlags(w)
+    }
+
+    private var asking = false
     fun askUnlock() {
-        Lock.authenticate(this, getString(R.string.unlock_title)) { ok -> if (ok) locked = false }
+        if (asking) return
+        asking = true
+        Lock.authenticate(this, getString(R.string.unlock_title)) { ok -> asking = false; if (ok) locked = false }
     }
 
     // ---------------- library search ----------------
@@ -260,6 +283,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         recents = Prefs.recents()
+        drafts = Drafts.list(this).filter { !Prefs.isLocked(it.uri) }
+        updateSecure()
+        if (Prefs.appLock && !Lock.unlocked && !locked) { locked = true; askUnlock() }
     }
 
     fun setLang(tag: String) {
@@ -311,6 +337,10 @@ class MainActivity : AppCompatActivity() {
         launchViewer(uri, persist, category?.let { Intent().putExtra(ViewerActivity.EXTRA_CATEGORY, it) })
     }
 
+    fun openDraft(d: Draft) {
+        startActivity(Intent(this, ViewerActivity::class.java).setData(Uri.parse("draft:" + d.dir.name)).putExtra(ViewerActivity.EXTRA_DRAFT, d.dir.name))
+    }
+
     fun openFile(f: File) {
         val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
         startActivity(Intent(this, ViewerActivity::class.java).setData(uri)
@@ -323,13 +353,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Builds a new PDF in the background, then asks where to save it and opens it. */
-    fun produce(label: String, prefix: String, block: (File) -> Unit) {
+    fun produce(label: String, prefix: String, done: () -> Unit = {}, block: (File) -> Unit) {
         lifecycleScope.launch {
             busy = label
             val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
-            val out = File(filesDir, "docs/${prefix}_$stamp.pdf").apply { parentFile?.mkdirs() }
+            val out = SafeIo.unique(File(filesDir, "docs/${prefix}_$stamp.pdf")).apply { parentFile?.mkdirs() }
             val ok = withContext(Dispatchers.IO) { try { block(out); true } catch (e: Throwable) { e.printStackTrace(); false } }
             busy = null
+            done()
             if (!ok) { toast(R.string.error_generic); return@launch }
             pendingOutput = out
             saveNewLauncher.launch(out.name)
@@ -412,6 +443,24 @@ fun HomeScreen(act: MainActivity) {
         }
     ) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 96.dp)) {
+            items(act.drafts, key = { "draft" + it.dir.name }) { d ->
+                Surface(onClick = { act.openDraft(d) }, color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Restore, null)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.draft_card), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(d.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        var ask by remember { mutableStateOf(false) }
+                        IconButton(onClick = { ask = true }) { Icon(Icons.Filled.Delete, stringResource(R.string.draft_discard)) }
+                        if (ask) AlertDialog(onDismissRequest = { ask = false }, title = { Text(stringResource(R.string.draft_discard_q)) }, text = { Text(d.title) },
+                            confirmButton = { TextButton(onClick = { ask = false; Drafts.delete(d); act.drafts = act.drafts - d }) { Text(stringResource(R.string.draft_discard), color = MaterialTheme.colorScheme.error) } },
+                            dismissButton = { TextButton(onClick = { ask = false }) { Text(stringResource(R.string.cancel)) } })
+                    }
+                }
+            }
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     ActionCard(Icons.Filled.FolderOpen, stringResource(R.string.open_pdf), Color(0xFFC62839), Modifier.weight(1f)) { act.openLauncher.launch(arrayOf("application/pdf")) }
@@ -443,7 +492,8 @@ fun HomeScreen(act: MainActivity) {
             if (tab != 2) items(list, key = { it.uri }) { r -> RecentRow(act, r) }
         }
         act.busy?.let { label ->
-            Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
+            // takes every touch, so nothing underneath can be started while working
+            Box(Modifier.fillMaxSize().background(Color(0x55000000)).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }, contentAlignment = Alignment.Center) {
                 Surface(shape = RoundedCornerShape(20.dp)) {
                     Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(28.dp)); Spacer(Modifier.width(16.dp))
@@ -578,7 +628,7 @@ fun HomeSettings(act: MainActivity, close: () -> Unit) {
                 var appLock by remember { mutableStateOf(Prefs.appLock) }
                 SwitchRow(stringResource(R.string.app_lock), appLock) { on ->
                     if (on && !Lock.available(act)) act.toast(R.string.lock_unavailable)
-                    else { appLock = on; Prefs.appLock = on; if (on) Lock.unlocked = true }
+                    else { appLock = on; Prefs.appLock = on; if (on) Lock.unlocked = true; act.updateSecure() }
                 }
                 var profile by remember { mutableStateOf(false) }
                 OutlinedButton(onClick = { profile = true }) { Icon(Icons.Filled.Badge, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.my_details)) }

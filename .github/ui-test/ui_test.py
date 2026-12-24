@@ -9,7 +9,7 @@ import os, re, subprocess, sys, time, xml.etree.ElementTree as ET
 PKG = "com.rimon.pdf"
 OUT = "shots"
 os.makedirs(OUT, exist_ok=True)
-REPORT = open(os.path.join(OUT, "report.txt"), "w", encoding="utf-8")
+REPORT = open(os.path.join(OUT, "report.txt"), "a", encoding="utf-8")
 
 
 def log(msg):
@@ -435,6 +435,11 @@ if __name__ == "__main__":
     t0 = time.time()
     try:
         setup()
+        if "--no-safety" not in sys.argv:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            sys.modules["ui_test"] = sys.modules["__main__"]
+            import safety_test
+            safety_test.run()
         try:
             images_tests()
         except Exception as e:

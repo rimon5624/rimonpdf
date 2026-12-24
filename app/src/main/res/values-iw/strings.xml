@@ -543,4 +543,21 @@
     <string name="review_title_images">עריכת תמונות · %1$d מתוך %2$d</string>
     <string name="review_title_image">עריכת תמונה</string>
     <string name="edit_images_setting">עריכת תמונות לפני יצירת PDF או הוספה למסמך</string>
+    <string name="draft_title">נמצאו שינויים שלא נשמרו</string>
+    <string name="draft_body">המסמך נסגר לפני השמירה. שינוי אחרון: %1$s</string>
+    <string name="draft_restore">שחזור</string>
+    <string name="draft_discard">מחיקת השינויים</string>
+    <string name="draft_discard_q">למחוק את השינויים שלא נשמרו?</string>
+    <string name="draft_card">שינויים שלא נשמרו. הקישו לשחזור</string>
+    <string name="draft_password_lost">השינויים שוחזרו, אבל הסיסמה לא. הגדירו אותה שוב לפני השמירה.</string>
+    <string name="signed_warn_title">המסמך חתום דיגיטלית</string>
+    <string name="signed_warn_body">שמירת השינויים תבטל את תוקף החתימה. שמירת עותק משאירה את המקור החתום כמו שהוא.</string>
+    <string name="signed_warn_copy">שמירת עותק</string>
+    <string name="signed_warn_overwrite">דריסת המקור</string>
+    <string name="signed_warn_short">השינויים מבטלים את תוקף החתימה הדיגיטלית הקיימת</string>
+    <string name="lock_missing">כדי לפתוח, הגדירו נעילת מסך או טביעת אצבע בהגדרות הטלפון</string>
+    <string name="scan_recovered">סריקה שלא נשמרה שוחזרה</string>
+    <string name="scan_folder_failed">לא ניתן לכתוב לתיקיית הסריקות. הסריקה נשמרה בתוך האפליקציה</string>
+    <string name="save_failed_kept">השמירה נכשלה. הקובץ נשמר בתוך האפליקציה</string>
+    <string name="ai_receipts">שליחת קבלות וחשבונות ל-Gemini לזיהוי הפרטים</string>
 </resources>

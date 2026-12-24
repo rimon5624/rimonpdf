@@ -98,6 +98,7 @@ sealed class Dlg {
     data object Calibrate : Dlg()
     data object Profile : Dlg()
     data object AutoScroll : Dlg()
+    data class SignedWarning(val thenFinish: Boolean) : Dlg()
 }
 
 class ViewerUi {
@@ -125,6 +126,8 @@ class ViewerUi {
     var diffs by mutableStateOf<List<DiffItem>?>(null)
     var cropOn by mutableStateOf(false)
     var opened by mutableStateOf(false)
+    /** Lock screen over the document. */
+    var covered by mutableStateOf(false)
     var bottomBarPx by mutableStateOf(0)
     /** Pixels of the window that are NOT covered by our root (already inset by the system). */
     var rootTopPx by mutableStateOf(0)
@@ -140,6 +143,7 @@ class ViewerActivity : AppCompatActivity() {
         const val EXTRA_SEARCH = "search"
         const val EXTRA_PAGE = "page"
         const val EXTRA_CATEGORY = "category"
+        const val EXTRA_DRAFT = "draft"
     }
 
     lateinit var session: DocSession
@@ -152,21 +156,22 @@ class ViewerActivity : AppCompatActivity() {
 
     private val saveAsLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         if (uri != null) lifecycleScope.launch {
+            val fin = finishAfterSave
+            finishAfterSave = false
             val ok = session.saveTo(uri)
             toast(if (ok) R.string.saved else R.string.save_failed)
-            if (ok && finishAfterSave) finish()
-        }
-        finishAfterSave = false
+            if (ok && fin) finish()
+        } else finishAfterSave = false
     }
     private var finishAfterSave = false
 
     private val extractLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val f = pendingExtract
-        if (uri != null && f != null) {
-            try {
-                contentResolver.openOutputStream(uri, "wt")!!.use { o -> f.inputStream().use { it.copyTo(o) } }
-                toast(R.string.saved)
-            } catch (e: Exception) { toast(R.string.save_failed) }
+        if (uri != null && f != null) lifecycleScope.launch {
+            session.busy = getString(R.string.saving)
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { try { SafeIo.copyToUri(this@ViewerActivity, f, uri); true } catch (e: Exception) { false } }
+            session.busy = null
+            toast(if (ok) R.string.saved else R.string.save_failed)
         }
         pendingExtract = null
     }
@@ -193,12 +198,16 @@ class ViewerActivity : AppCompatActivity() {
     }
 
     private val appendLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+        if (uri != null) lifecycleScope.launch {
+            if (!session.awaitReady()) return@launch
             val tmp = File(cacheDir, "append_${System.currentTimeMillis()}.pdf")
-            try {
-                contentResolver.openInputStream(uri)!!.use { i -> FileOutputStream(tmp).use { i.copyTo(it) } }
-                session.fileOp(getString(R.string.working), true, { s, d -> PdfOps.appendFile(s, tmp, d) })
-            } catch (e: Exception) { toast(R.string.error_generic) }
+            // the copy (possibly from the cloud) runs in the background too
+            session.fileOp(getString(R.string.working), true, { s, d ->
+                try {
+                    contentResolver.openInputStream(uri)!!.use { i -> FileOutputStream(tmp).use { i.copyTo(it) } }
+                    PdfOps.appendFile(s, tmp, d)
+                } finally { tmp.delete() }
+            })
         }
     }
 
@@ -228,18 +237,76 @@ class ViewerActivity : AppCompatActivity() {
         session.onTextReady = { docView.invalidate() }
         applyKeepOn()
 
-        val uri = extractUri(intent)
-        if (uri == null) { toast(R.string.error_open); finish(); return }
-        setContent { RimonTheme { ViewerScreen(this) } }
-        val needLock = Prefs.isLocked(uri.toString()) || (Prefs.appLock && !Lock.unlocked)
-        if (needLock) {
-            Lock.authenticate(this, getString(R.string.unlock_title)) { ok -> if (ok) openDoc(uri) else finish() }
-        } else openDoc(uri)
+        session.pageForDraft = { ui.page }
+        pendingExtract = savedInstanceState?.getString("extract")?.let { File(it) }?.takeIf { it.exists() }
+        finishAfterSave = savedInstanceState?.getBoolean("finish") ?: false
+        val draft = intent.getStringExtra(EXTRA_DRAFT)?.let { Drafts.byName(this, it) }
+        val uri = draft?.let { Uri.parse(it.uri) } ?: extractUri(intent)
+        if (uri == null || uri.scheme == "draft") { toast(R.string.error_open); finish(); return }
+        docUri = uri
+        updateSecure()
+        setContent {
+            RimonTheme {
+                // not just an overlay: open sheets and dialogs are separate windows and would stay visible
+                if (ui.covered) LockedScreen { askUnlock() } else ViewerScreen(this)
+            }
+        }
+        afterUnlock = { openDoc(uri, draft, savedInstanceState != null) }
+        if (needLock()) { ui.covered = true; askUnlock() } else runUnlocked()
     }
 
-    private fun openDoc(uri: Uri) {
+    // ---------------- lock ----------------
+    private var docUri: Uri? = null
+    private var afterUnlock: (() -> Unit)? = null
+    private var asking = false
+    private fun fileLocked() = docUri?.let { Prefs.isLocked(it.toString()) } == true || Prefs.isLocked(session.sourceUri.toString())
+    private fun needLock() = (fileLocked() || Prefs.appLock) && (!Lock.unlocked || (fileLocked() && !ui.opened))
+
+    private fun runUnlocked() { ui.covered = false; afterUnlock?.let { afterUnlock = null; it() } }
+
+    fun askUnlock() {
+        if (asking) return
+        asking = true
+        Lock.authenticate(this, getString(R.string.unlock_title)) { ok -> asking = false; if (ok) runUnlocked() }
+    }
+
+    /** No screenshots and no preview in the recent-apps screen for protected documents. */
+    fun updateSecure() {
+        if (Prefs.appLock || fileLocked()) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (ui.opened && needLock()) { ui.covered = true; askUnlock() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        session.flushDraft()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingExtract?.let { outState.putString("extract", it.path) }
+        outState.putBoolean("finish", finishAfterSave)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val dark = (newConfig.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val st = if (dark) androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            else androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = st, navigationBarStyle = st)
+    }
+
+    private fun openDoc(uri: Uri, draft: Draft?, recreated: Boolean) {
         ui.opened = true
-        session.open(uri)
+        if (draft != null) { ui.page = draft.page; session.openDraft(draft) }
+        else {
+            if (recreated) Drafts.find(this, uri.toString())?.let { ui.page = it.page }
+            session.open(uri, recreated)
+        }
         session.recordRecentLater()
         OpenDocs.register(this, uri.toString(), session.title)
         if (intent.getStringExtra(EXTRA_CATEGORY) == "SIGN") { ui.category = Category.SIGN; ui.barsVisible = true }
@@ -296,7 +363,8 @@ class ViewerActivity : AppCompatActivity() {
         tts?.shutdown()
         docView.release()
         session.close()
-        if (isFinishing) session.cleanup()
+        // swiping the app away also "finishes" it: unsaved work is only deleted when the user chose to
+        if (isFinishing && (!session.dirty || session.discard)) session.cleanup() else session.leaveDraft()
     }
 
     // ------------------------------------------------------------------
@@ -497,6 +565,7 @@ class ViewerActivity : AppCompatActivity() {
         val now = !Prefs.isLocked(u)
         if (now && !Lock.available(this)) { toast(R.string.lock_unavailable); return }
         Prefs.setLocked(u, now)
+        updateSecure()
         toast(if (now) R.string.file_locked else R.string.file_unlocked)
     }
 
@@ -644,6 +713,7 @@ class ViewerActivity : AppCompatActivity() {
         if (uri != null && p != null) lifecycleScope.launch {
             session.busy = getString(R.string.signing)
             try {
+                warnSigned()
                 val f = session.flatten()
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     contentResolver.openOutputStream(uri, "wt")!!.use { DigitalSign.sign(f, it, p.first, p.second, p.third) }
@@ -740,7 +810,8 @@ class ViewerActivity : AppCompatActivity() {
     // File actions
     // ------------------------------------------------------------------
 
-    fun save(thenFinish: Boolean = false) {
+    fun save(thenFinish: Boolean = false, signedOk: Boolean = false) {
+        if (session.signed && session.dirty && !signedOk) { ui.dlg = Dlg.SignedWarning(thenFinish); return }
         lifecycleScope.launch {
             session.busy = getString(R.string.saving)
             val ok = if (session.canWriteSource()) session.save() else false
@@ -752,10 +823,19 @@ class ViewerActivity : AppCompatActivity() {
 
     fun saveAs() = saveAsLauncher.launch(suggestName())
 
+    /** Keeps the signed original untouched. */
+    fun saveCopy(thenFinish: Boolean) {
+        finishAfterSave = thenFinish
+        saveAsLauncher.launch(suggestName().dropLast(4) + "_" + getString(R.string.edited_suffix) + ".pdf")
+    }
+
+    private fun warnSigned() { if (session.signed && session.dirty) Toast.makeText(this, R.string.signed_warn_short, Toast.LENGTH_LONG).show() }
+
     fun suggestName(): String = session.title.let { if (it.endsWith(".pdf", true)) it else "$it.pdf" }
 
     fun share() {
         lifecycleScope.launch {
+            warnSigned()
             session.busy = getString(R.string.preparing)
             try {
                 val f = session.shareFile()
@@ -889,7 +969,7 @@ fun ViewerScreen(act: ViewerActivity) {
             ui.rootTopPx = y.coerceAtLeast(0)
             ui.rootGapPx = (rootView.rootView.height - (y + c.size.height)).coerceAtLeast(0)
         }) {
-        AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+        AndroidView(factory = { (view.parent as? android.view.ViewGroup)?.removeView(view); view }, modifier = Modifier.fillMaxSize())
 
         // ---------------- top bar ----------------
         AnimatedVisibility(
@@ -958,6 +1038,7 @@ fun ViewerScreen(act: ViewerActivity) {
 
     // ---------------- dialogs ----------------
     if (s.needPassword) OpenPasswordDialog(act)
+    s.draftFound?.let { d -> DraftDialog(d.time, { s.answerDraft(true) }, { s.answerDraft(false) }) }
     s.error?.let { err ->
         AlertDialog(onDismissRequest = { s.error = null },
             title = { Text(stringResource(R.string.error_title)) },

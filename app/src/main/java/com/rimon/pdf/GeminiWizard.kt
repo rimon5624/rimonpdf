@@ -76,10 +76,7 @@ private suspend fun testKey(key: String): Pair<TestResult, List<String>> = withC
     }
 }
 
-private fun recommended(models: List<String>): String =
-    models.firstOrNull { it == Gemini.DEFAULT_MODEL }
-        ?: models.filter { "flash" in it && "lite" !in it && "exp" !in it && "preview" !in it }.maxOrNull()
-        ?: models.firstOrNull { "flash" in it } ?: models.firstOrNull() ?: Gemini.DEFAULT_MODEL
+private fun recommended(models: List<String>): String = Gemini.bestModel(models) ?: Gemini.DEFAULT_MODEL
 
 /** Settings card: shows the connection status and opens the wizard. */
 @Composable

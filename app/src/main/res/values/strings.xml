@@ -544,4 +544,21 @@
     <string name="review_title_images">Edit pictures · %1$d of %2$d</string>
     <string name="review_title_image">Edit picture</string>
     <string name="edit_images_setting">Edit pictures before creating a PDF or inserting them</string>
+    <string name="draft_title">Unsaved changes found</string>
+    <string name="draft_body">The document was closed before saving. Last change: %1$s</string>
+    <string name="draft_restore">Restore</string>
+    <string name="draft_discard">Delete the changes</string>
+    <string name="draft_discard_q">Delete the unsaved changes?</string>
+    <string name="draft_card">Unsaved changes. Tap to restore</string>
+    <string name="draft_password_lost">The changes were restored, but not the password. Set it again before saving.</string>
+    <string name="signed_warn_title">This document is digitally signed</string>
+    <string name="signed_warn_body">Saving the changes makes the signature invalid. Saving a copy keeps the signed original.</string>
+    <string name="signed_warn_copy">Save a copy</string>
+    <string name="signed_warn_overwrite">Overwrite</string>
+    <string name="signed_warn_short">The changes make the existing digital signature invalid</string>
+    <string name="lock_missing">Set a screen lock or fingerprint in the phone settings to open this</string>
+    <string name="scan_recovered">A scan that was not saved was recovered</string>
+    <string name="scan_folder_failed">Could not write to the scans folder. The scan was kept inside the app</string>
+    <string name="save_failed_kept">Saving failed. The file was kept inside the app</string>
+    <string name="ai_receipts">Send receipts and bills to Gemini to read their details</string>
 </resources>
