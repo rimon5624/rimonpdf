@@ -440,6 +440,8 @@ if __name__ == "__main__":
             sys.modules["ui_test"] = sys.modules["__main__"]
             import safety_test
             safety_test.run()
+        if "--safety-only" in sys.argv:
+            raise SystemExit(0)
         try:
             images_tests()
         except Exception as e:
@@ -454,11 +456,11 @@ if __name__ == "__main__":
                     run(m)
                 except Exception as e:
                     log(f"!! {m} crashed: {e}")
+    finally:
         # crash check
         crashes = sh("logcat -d -b crash")
         with open(os.path.join(OUT, "crash_log.txt"), "w", encoding="utf-8") as f:
             f.write(crashes)
         log("crash buffer: " + ("EMPTY" if PKG not in crashes else "HAS RIMONPDF CRASHES"))
-    finally:
         log(f"done in {int(time.time() - t0)}s")
         REPORT.close()

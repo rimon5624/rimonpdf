@@ -248,6 +248,8 @@ class DocSession(private val ctx: Context, private val scope: CoroutineScope) {
     fun canWriteSource(): Boolean {
         val u = sourceUri ?: return false
         if (u.scheme == "file") return File(u.path ?: "").canWrite()
+        // files kept inside the app: always writable, although Android lists no permission grant for them
+        if (u.authority == "${ctx.packageName}.files") return true
         return try {
             ctx.contentResolver.persistedUriPermissions.any { it.uri == u && it.isWritePermission } ||
                 ctx.checkUriPermission(u, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED

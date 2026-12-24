@@ -212,5 +212,6 @@ def run():
             f()
         except Exception as e:
             check(f.__name__ + " finished", False, repr(e))
+    log("  app errors: " + sh("logcat -d -s System.err:W").strip()[-1500:])
     bad = [n for n, ok in RES if not ok]
     log(f"== safety: {len(RES) - len(bad)}/{len(RES)} passed" + (", failed: " + "; ".join(bad) if bad else ""))

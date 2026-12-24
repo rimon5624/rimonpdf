@@ -124,6 +124,7 @@ class ScanController(private val act: MainActivity) {
     /** The edit screen for a scan, for pictures → PDF, or for a saved scan. */
     fun openReview(kind: String, pages: List<ScanPage>, name: String?) {
         reviewKind = kind; nameOverride = name
+        showResults = false; showOptions = false     // these sheets are separate windows and would cover the edit screen
         review = if (kind == IMAGES) {
             val q = Prefs.imageQuality
             ScanReviewState(pages, ScanOptions(quality = q),
