@@ -467,7 +467,7 @@ if __name__ == "__main__":
             bad += safety_test.run()
         if part in ("features", "all"):
             import features_test
-            bad += features_test.run()
+            bad += features_test.run(sys.argv[3] if len(sys.argv) > 3 else "")
         if part in ("pictures", "all"):
             images_tests()
             scan_tests()

@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [ safety, features, pictures ]
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[only-maintenance]') && '["features maintenance"]' || '["safety","features","pictures"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:

@@ -151,8 +151,12 @@ def maintenance():
     for pw, want in (("Wrong999", "NORMAL"), ("Test1234", "HIGH")):
         settings_tap("שחזור מגיבוי"); field(0); sh(f"input text {pw}"); time.sleep(1); back(1)
         tap("הבא", exact=True, wait=4)
-        tap("RimonPDF_backup", wait=5) or shot("m_restore_picker")
-        time.sleep(2)
+        shot(f"m_restore_picker_{want}")
+        for _ in range(3):
+            if not find("RimonPDF_backup"):
+                break
+            tap("RimonPDF_backup", wait=4); shot(f"m_restore_after_{want}")
+        check("backup file accepted by the picker", not find("RimonPDF_backup"))
         now = sh(f"{RA} cat shared_prefs/rimonpdf.xml")
         check(f"restore with {'the right' if want == 'HIGH' else 'a wrong'} password", f'img_quality">{want}<' in now)
 
@@ -223,5 +227,6 @@ def large_text():
     check("every button has a spoken label", not seen["label"])
 
 
-def run():
-    return S.suite("features", (collection, niqqud, long_file, signing, pdfa, camera, maintenance, large_text))
+def run(only=""):
+    groups = (collection, niqqud, long_file, signing, pdfa, camera, maintenance, large_text)
+    return S.suite("features", [g for g in groups if not only or g.__name__ == only])
